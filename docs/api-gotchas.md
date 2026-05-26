@@ -19,8 +19,11 @@ are misleading (see auth).
 - Param names that matter (verified live against demo.sirv.com/look.jpg):
   resize `w`/`h`/`s`/`thumbnail`; `scale.option` = fit|fill|ignore|noup
   (`fill` COVERS the box, it does not crop to exact size); crop `cw`/`ch`/`cx`/
-  `cy` + `crop.type` = trim|poi|face; `format` = optimal|webp|png|jpg|original
-  (no explicit `avif` - `optimal` or the Accept header negotiates AVIF/WebP);
+  `cy` + `crop.type` = trim|poi|face; `format` = optimal|webp|png|jpg|original.
+  By DEFAULT (no format param) Sirv serves AVIF to modern browsers, then WebP,
+  else JPEG - pure Accept-header negotiation. There is no `avif` value
+  (`format=avif` is ignored and returns JPEG); forcing `webp`/`jpg` downgrades
+  from AVIF. Verified: Chrome-like Accept -> image/avif, no Accept -> image/jpeg.
   `q`; `grayscale=true`; `colortone`; `brightness`/`contrast`/`saturation`/`hue`;
   `blur`/`sharpen`/`rotate`/`flip=yes`/`flop=yes`; watermark uses `watermark`
   (the path) + `watermark.position`/`watermark.scale.width`/`.scale.height`/

@@ -64,7 +64,7 @@ PARAMETER NOTES:
 - file_path must start with '/'; it is URL-encoded automatically.
 - If only width OR height is given, aspect ratio is preserved. With both: scale_mode='fit' (default) fits the image inside the box; 'fill' covers the box (one side may exceed it - it does NOT crop); 'ignore' stretches to exactly WxH.
 - For an EXACT square/rectangle (e.g. a 1080x1080 Instagram crop), use 'thumbnail' for squares, or set crop_width/crop_height (with crop_x/crop_y or crop_type) to crop precisely - 'fill' alone will not crop.
-- format: 'optimal' serves the best modern format (WebP/AVIF) per browser - prefer it for delivery. 'original' keeps the source format. (Even without a format param, Sirv negotiates WebP/AVIF from the browser's Accept header; there is no explicit 'avif' value.)
+- format: by DEFAULT (no format param) Sirv already serves the best format the browser supports - AVIF for modern browsers, then WebP, falling back to JPEG. So for normal delivery, OMIT format. Only set it to force a specific format: 'webp'/'jpg'/'png' (note: forcing 'webp' or 'jpg' DOWNGRADES from AVIF), 'original' to keep the source format, or 'optimal' to make the best-format negotiation explicit. There is no 'avif' value - 'format=avif' is invalid and Sirv ignores it (serves JPEG); AVIF comes from negotiation, not a param.
 - Only pass quality when the user asks - the Sirv default is already well tuned.
 - crop_type 'face'/'poi' work best with a target size set via width/height (or crop_width/height).
 - The account CDN domain is detected automatically. Pass account_alias only to override (e.g. a custom domain or to build a URL for another account like 'demo').
@@ -124,7 +124,9 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
         format: z
           .enum(["optimal", "webp", "png", "jpg", "original"])
           .optional()
-          .describe("Output format. 'optimal' negotiates the best modern format per browser."),
+          .describe(
+            "Output format. OMIT for normal delivery (Sirv already serves AVIF/WebP per browser by default). Set only to force one: webp/jpg/png downgrade from AVIF; 'original' keeps the source; 'optimal' = explicit best-format negotiation.",
+          ),
         quality: z
           .number()
           .int()
