@@ -24,24 +24,57 @@ describe("encodePath", () => {
 });
 
 describe("imageParams", () => {
-  it("maps high-level options to Sirv params and omits format=auto", () => {
-    const p = imageParams({ width: 800, height: 800, quality: 80, format: "auto", scale_mode: "fill" });
+  it("maps resize, quality and scale to exact Sirv params", () => {
+    const p = imageParams({
+      width: 800,
+      height: 800,
+      quality: 80,
+      format: "optimal",
+      scale_mode: "fill",
+    });
     expect(p.get("w")).toBe("800");
     expect(p.get("h")).toBe("800");
     expect(p.get("q")).toBe("80");
-    expect(p.has("format")).toBe(false);
+    expect(p.get("format")).toBe("optimal");
     expect(p.get("scale.option")).toBe("fill");
   });
 
-  it("emits explicit formats and watermark params", () => {
+  it("maps crop, colour and effect params", () => {
+    const p = imageParams({
+      crop_width: 200,
+      crop_height: 100,
+      crop_x: "center",
+      crop_type: "face",
+      grayscale: true,
+      colortone: "sepia",
+      brightness: 10,
+      blur: 5,
+      flip: true,
+      rotate: 90,
+    });
+    expect(p.get("cw")).toBe("200");
+    expect(p.get("ch")).toBe("100");
+    expect(p.get("cx")).toBe("center");
+    expect(p.get("crop.type")).toBe("face");
+    expect(p.get("grayscale")).toBe("true");
+    expect(p.get("colortone")).toBe("sepia");
+    expect(p.get("brightness")).toBe("10");
+    expect(p.get("blur")).toBe("5");
+    expect(p.get("flip")).toBe("yes");
+    expect(p.get("rotate")).toBe("90");
+  });
+
+  it("uses the documented watermark param names", () => {
     const p = imageParams({
       format: "webp",
-      watermark: { image: "/logo.png", position: "southeast", opacity: 30 },
+      watermark: { image: "/logo.png", position: "southeast", scale_width: 120, opacity: 30 },
     });
     expect(p.get("format")).toBe("webp");
-    expect(p.get("watermark.image")).toBe("/logo.png");
+    expect(p.get("watermark")).toBe("/logo.png");
     expect(p.get("watermark.position")).toBe("southeast");
+    expect(p.get("watermark.scale.width")).toBe("120");
     expect(p.get("watermark.opacity")).toBe("30");
+    expect(p.has("watermark.image")).toBe(false);
   });
 });
 
@@ -52,6 +85,8 @@ describe("buildImageUrl", () => {
   });
 
   it("omits the query string when there are no transforms", () => {
-    expect(buildImageUrl("https://demo.sirv.com", "/x.jpg", {})).toBe("https://demo.sirv.com/x.jpg");
+    expect(buildImageUrl("https://demo.sirv.com", "/x.jpg", {})).toBe(
+      "https://demo.sirv.com/x.jpg",
+    );
   });
 });

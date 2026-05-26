@@ -11,6 +11,21 @@ are misleading (see auth).
 - Single server: `https://api.sirv.com/v2`. Every path below is relative to it.
 - There is no other version in the spec. Hardcoding `/v2` is fine.
 
+## Dynamic imaging (CDN URL transforms) - NOT the REST API
+
+- Image/video transformations are query params on the CDN delivery URL
+  (`https://<alias>.sirv.com/path?...`), applied at the edge - no REST call, no
+  token. Reference: https://sirv.com/help/articles/dynamic-imaging/
+- Param names that matter (verified live against demo.sirv.com/look.jpg):
+  resize `w`/`h`/`s`/`thumbnail`; `scale.option` = fit|fill|ignore|noup
+  (`fill` COVERS the box, it does not crop to exact size); crop `cw`/`ch`/`cx`/
+  `cy` + `crop.type` = trim|poi|face; `format` = optimal|webp|png|jpg|original
+  (no explicit `avif` - `optimal` or the Accept header negotiates AVIF/WebP);
+  `q`; `grayscale=true`; `colortone`; `brightness`/`contrast`/`saturation`/`hue`;
+  `blur`/`sharpen`/`rotate`/`flip=yes`/`flop=yes`; watermark uses `watermark`
+  (the path) + `watermark.position`/`watermark.scale.width`/`.scale.height`/
+  `.opacity`/`.rotate`. There is NO DPR param (use srcset/sirv.js).
+
 ## Authentication (the important one)
 
 - Get a token: `POST /token` with a JSON body `{ "clientId", "clientSecret", "expiresIn"? }`.

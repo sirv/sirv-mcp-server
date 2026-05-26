@@ -9,18 +9,34 @@ import { fail, ok } from "./result.js";
 const PARAM_DOCS: Record<string, string> = {
   w: "width (px)",
   h: "height (px)",
-  q: "quality (1-100)",
+  s: "longest side (px)",
+  thumbnail: "square thumbnail (px)",
+  q: "quality (0-100)",
   format: "output format",
+  "webp-fallback": "WebP fallback format",
   "scale.option": "scale mode",
-  "crop.type": "crop type",
-  "crop.aspectratio": "crop aspect ratio",
+  cw: "crop width",
+  ch: "crop height",
+  cx: "crop x",
+  cy: "crop y",
+  "crop.type": "smart crop type",
   grayscale: "grayscale",
-  blur: "blur radius",
+  colortone: "colour tone",
+  brightness: "brightness (-100..100)",
+  contrast: "contrast (-100..100)",
+  saturation: "saturation (-100..100)",
+  hue: "hue (-100..100)",
+  blur: "blur (0-100)",
+  sharpen: "sharpen (0-100)",
   rotate: "rotation (deg)",
-  "watermark.image": "watermark image path",
+  flip: "vertical mirror",
+  flop: "horizontal mirror",
+  watermark: "watermark image path",
   "watermark.position": "watermark position",
-  "watermark.scale": "watermark scale (%)",
+  "watermark.scale.width": "watermark width",
+  "watermark.scale.height": "watermark height",
   "watermark.opacity": "watermark opacity (%)",
+  "watermark.rotate": "watermark rotation (deg)",
   profile: "named Sirv profile",
 };
 
@@ -33,12 +49,12 @@ export function registerUrlBuilderTools(
     "sirv_build_image_url",
     {
       title: "Build a Sirv image transformation URL",
-      description: `Build a Sirv CDN URL for an existing image with on-the-fly transformations (resize, crop, format, quality, grayscale, blur, rotate, watermark). The URL is computed locally - NO API call is made. Sirv applies the transformations when a browser or CDN edge requests the URL; the original file is never modified.
+      description: `Build a Sirv CDN URL for an existing image with on-the-fly transformations (resize, crop, format, quality, colour tone, brightness/contrast/saturation/hue, blur, sharpen, rotate, flip, watermark). The URL is computed LOCALLY - no API call and no credentials needed. Sirv applies the transformations when a browser or CDN edge requests the URL; the original file is never modified. Params follow Sirv dynamic imaging: https://sirv.com/help/articles/dynamic-imaging/
 
 USE THIS WHEN:
-- The user wants a derived version of an already-uploaded image ("give me an 800x800 webp of /products/shoe-01.jpg").
-- They describe a visual outcome (square for Instagram, convert to AVIF q80, watermark bottom-right).
-- They want to compare formats/sizes (call multiple times and present URLs side by side).
+- The user wants a derived version of an existing image ("give me an 800x800 WebP of /products/shoe-01.jpg").
+- They describe a visual outcome (square for Instagram, sepia tone, brighter, watermark bottom-right, blurred).
+- They want to compare formats/sizes (call multiple times and present the URLs side by side).
 
 DO NOT USE FOR:
 - Uploading a new image (use sirv_upload_file first).
@@ -46,44 +62,128 @@ DO NOT USE FOR:
 
 PARAMETER NOTES:
 - file_path must start with '/'; it is URL-encoded automatically.
-- If only width OR height is given, aspect ratio is preserved. With both, default is 'fit' (no crop); pass scale_mode='fill' to crop to exact dimensions.
-- format 'auto' lets Sirv negotiate WebP/AVIF/JPEG per browser - prefer it unless a specific format is requested. Only pass quality when the user asks for one.
-- The account CDN domain is detected automatically from your account. Pass account_alias only to override it (e.g. a custom domain).
+- If only width OR height is given, aspect ratio is preserved. With both: scale_mode='fit' (default) fits the image inside the box; 'fill' covers the box (one side may exceed it - it does NOT crop); 'ignore' stretches to exactly WxH.
+- For an EXACT square/rectangle (e.g. a 1080x1080 Instagram crop), use 'thumbnail' for squares, or set crop_width/crop_height (with crop_x/crop_y or crop_type) to crop precisely - 'fill' alone will not crop.
+- format: 'optimal' serves the best modern format (WebP/AVIF) per browser - prefer it for delivery. 'original' keeps the source format. (Even without a format param, Sirv negotiates WebP/AVIF from the browser's Accept header; there is no explicit 'avif' value.)
+- Only pass quality when the user asks - the Sirv default is already well tuned.
+- crop_type 'face'/'poi' work best with a target size set via width/height (or crop_width/height).
+- The account CDN domain is detected automatically. Pass account_alias only to override (e.g. a custom domain or to build a URL for another account like 'demo').
 
-OUTPUT: { "url": "https://<alias>.sirv.com/path?w=...", "summary": "..." }`,
+OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...} }`,
       inputSchema: {
         file_path: filePath,
-        width: z.number().int().positive().optional().describe("Target width in px."),
-        height: z.number().int().positive().optional().describe("Target height in px."),
-        format: z
-          .enum(["auto", "webp", "avif", "jpg", "png", "original"])
-          .optional()
-          .describe("Output format. 'auto' = let Sirv negotiate the best format per browser."),
-        quality: z
+        // Resize
+        width: z.number().int().positive().optional().describe("Target width in px (Sirv 'w')."),
+        height: z.number().int().positive().optional().describe("Target height in px (Sirv 'h')."),
+        longest: z
           .number()
           .int()
-          .min(1)
-          .max(100)
+          .positive()
           .optional()
-          .describe("Quality 1-100 (Sirv default 85)."),
+          .describe("Resize so the longest side is this many px (Sirv 's')."),
+        thumbnail: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Square thumbnail of this size in px (Sirv 'thumbnail')."),
         scale_mode: z
           .enum(["fit", "fill", "ignore", "noup"])
           .optional()
-          .describe("How to fit within width/height. 'fill' crops to exact dimensions."),
-        crop_aspect_ratio: z
-          .string()
+          .describe(
+            "Fit mode within width/height. 'fit' = fit inside (default); 'fill' = cover the box (may exceed one side, no crop); 'ignore' = stretch to exact WxH; 'noup' = never upscale.",
+          ),
+        // Crop
+        crop_width: z
+          .number()
+          .int()
+          .positive()
           .optional()
-          .describe("Crop to an aspect ratio like '1:1' or '16:9'."),
+          .describe("Crop width in px (Sirv 'cw')."),
+        crop_height: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Crop height in px (Sirv 'ch')."),
+        crop_x: z
+          .union([z.number().int(), z.literal("center")])
+          .optional()
+          .describe("Crop x-offset in px, or 'center' (Sirv 'cx')."),
+        crop_y: z
+          .union([z.number().int(), z.literal("center")])
+          .optional()
+          .describe("Crop y-offset in px, or 'center' (Sirv 'cy')."),
         crop_type: z
-          .enum(["poi", "face", "trim", "crop"])
+          .enum(["trim", "poi", "face"])
           .optional()
-          .describe("Smart crop type. 'poi' uses points of interest, 'face' centers on faces."),
+          .describe(
+            "Smart crop: 'face' centres on faces, 'poi' on points of interest, 'trim' removes borders.",
+          ),
+        // Format / quality
+        format: z
+          .enum(["optimal", "webp", "png", "jpg", "original"])
+          .optional()
+          .describe("Output format. 'optimal' negotiates the best modern format per browser."),
+        quality: z
+          .number()
+          .int()
+          .min(0)
+          .max(100)
+          .optional()
+          .describe("Quality 0-100. Omit unless the user asks."),
+        // Colour / light
         grayscale: z.boolean().optional().describe("Convert to grayscale."),
-        blur: z.number().int().min(0).max(100).optional().describe("Blur radius (0-100)."),
-        rotate: z.number().int().optional().describe("Rotate by degrees."),
+        colortone: z
+          .enum([
+            "sepia",
+            "warm",
+            "cold",
+            "sunset",
+            "purpletan",
+            "texas",
+            "aurora",
+            "blackberry",
+            "coffee",
+            "clearwater",
+            "dusk",
+            "stereo",
+            "none",
+          ])
+          .optional()
+          .describe("Preset colour tone (e.g. 'sepia')."),
+        brightness: z
+          .number()
+          .int()
+          .min(-100)
+          .max(100)
+          .optional()
+          .describe("Brightness -100..100."),
+        contrast: z.number().int().min(-100).max(100).optional().describe("Contrast -100..100."),
+        saturation: z
+          .number()
+          .int()
+          .min(-100)
+          .max(100)
+          .optional()
+          .describe("Saturation -100..100."),
+        hue: z.number().int().min(-100).max(100).optional().describe("Hue shift -100..100."),
+        // Effects
+        blur: z.number().int().min(0).max(100).optional().describe("Blur 0-100."),
+        sharpen: z.number().int().min(0).max(100).optional().describe("Sharpen 0-100."),
+        rotate: z
+          .number()
+          .int()
+          .min(-180)
+          .max(180)
+          .optional()
+          .describe("Rotate degrees -180..180."),
+        flip: z.boolean().optional().describe("Mirror vertically."),
+        flop: z.boolean().optional().describe("Mirror horizontally."),
+        // Watermark
         watermark: z
           .object({
-            image: filePath.describe("Path to the watermark image in the same account."),
+            image: filePath.describe("Path to the watermark/overlay image in the same account."),
             position: z
               .enum([
                 "center",
@@ -95,28 +195,39 @@ OUTPUT: { "url": "https://<alias>.sirv.com/path?w=...", "summary": "..." }`,
                 "northwest",
                 "southeast",
                 "southwest",
+                "tile",
               ])
-              .optional(),
-            scale: z
-              .number()
-              .min(1)
-              .max(100)
               .optional()
-              .describe("Watermark scale, % of base image."),
-            opacity: z.number().min(0).max(100).optional().describe("Watermark opacity %."),
+              .describe("Where to place the watermark ('tile' repeats it)."),
+            scale_width: z
+              .number()
+              .int()
+              .positive()
+              .optional()
+              .describe("Watermark width in px (Sirv 'watermark.scale.width')."),
+            scale_height: z
+              .number()
+              .int()
+              .positive()
+              .optional()
+              .describe("Watermark height in px (Sirv 'watermark.scale.height')."),
+            opacity: z.number().min(0).max(100).optional().describe("Watermark opacity 0-100."),
+            rotate: z.number().int().min(-180).max(180).optional().describe("Watermark rotation."),
           })
           .optional()
-          .describe("Overlay a watermark image. (Maps to Sirv dynamic-imaging watermark params.)"),
-        profile: z.string().optional().describe("Apply a named Sirv image profile."),
+          .describe("Overlay a watermark image stored in the same Sirv account."),
+        profile: z.string().optional().describe("Apply a saved Sirv image profile by name."),
         extra_params: z
           .record(z.union([z.string(), z.number(), z.boolean()]))
           .optional()
-          .describe("Escape hatch: raw Sirv query params to append verbatim."),
+          .describe(
+            'Escape hatch: any other Sirv dynamic-imaging param (e.g. {"vignette.value":40}) appended verbatim.',
+          ),
         account_alias: z
           .string()
           .optional()
           .describe(
-            "Override the CDN domain (account alias or full base URL). Auto-detected if omitted.",
+            "Override the CDN domain (account alias like 'demo', or a full base URL). Auto-detected if omitted.",
           ),
       },
     },
@@ -175,14 +286,24 @@ EXAMPLE PROMPTS: "Explain https://demo.sirv.com/hero.jpg?w=1920&format=webp&q=80
 function summarize(a: {
   width?: number;
   height?: number;
+  thumbnail?: number;
+  longest?: number;
   format?: string;
   quality?: number;
   scale_mode?: string;
+  grayscale?: boolean;
+  colortone?: string;
+  watermark?: unknown;
 }): string {
   const parts: string[] = [];
   if (a.width || a.height) parts.push(`${a.width ?? "auto"}x${a.height ?? "auto"}`);
-  parts.push((a.format ?? "auto").toUpperCase());
+  else if (a.thumbnail) parts.push(`${a.thumbnail}px thumbnail`);
+  else if (a.longest) parts.push(`longest ${a.longest}px`);
+  if (a.format) parts.push(a.format.toUpperCase());
   if (a.quality) parts.push(`q=${a.quality}`);
   if (a.scale_mode) parts.push(a.scale_mode);
-  return parts.join(", ");
+  if (a.grayscale) parts.push("grayscale");
+  if (a.colortone) parts.push(a.colortone);
+  if (a.watermark) parts.push("watermarked");
+  return parts.length ? parts.join(", ") : "original";
 }

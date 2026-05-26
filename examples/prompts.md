@@ -17,7 +17,7 @@ suite. Tool names below match what this server actually ships.
 ## URL Builder
 
 9. "Give me a 600x600 WebP thumbnail of /products/shoe-01.jpg." -> `sirv_build_image_url`
-10. "Build three responsive sizes of /hero.jpg: 1920, 1280, 640, all AVIF." -> `sirv_build_image_url` x3
+10. "Build three responsive sizes of /hero.jpg: 1920, 1280, 640, all optimal format." -> `sirv_build_image_url` x3
 11. "What does this URL do: https://demo.sirv.com/x.jpg?w=400&h=400&q=70&format=webp" -> `sirv_explain_url`
 12. "Add our /assets/logo.png watermark to /product.jpg, bottom-right, 30% opacity." -> `sirv_build_image_url`
 13. "Crop /banner.jpg to 1:1 focused on the model's face." -> `sirv_build_image_url`

@@ -35,22 +35,74 @@ export function encodePath(path: string): string {
     .join("/");
 }
 
+export type SirvFormat = "optimal" | "webp" | "png" | "jpg" | "original";
+export type SirvPosition =
+  | "center"
+  | "north"
+  | "south"
+  | "east"
+  | "west"
+  | "northeast"
+  | "northwest"
+  | "southeast"
+  | "southwest";
+export type SirvColortone =
+  | "sepia"
+  | "warm"
+  | "cold"
+  | "sunset"
+  | "purpletan"
+  | "texas"
+  | "aurora"
+  | "blackberry"
+  | "coffee"
+  | "clearwater"
+  | "dusk"
+  | "stereo"
+  | "none";
+
+/**
+ * High-level options for the Sirv dynamic imaging URL builder. Field names are
+ * friendly; imageParams() maps them to the exact Sirv query params documented
+ * at https://sirv.com/help/articles/dynamic-imaging/.
+ */
 export interface ImageOptions {
+  // Resize
   width?: number;
   height?: number;
-  format?: "auto" | "webp" | "avif" | "jpg" | "png" | "original";
-  quality?: number;
+  longest?: number;
+  thumbnail?: number;
   scale_mode?: "fit" | "fill" | "ignore" | "noup";
-  crop_aspect_ratio?: string;
-  crop_type?: "poi" | "face" | "trim" | "crop";
+  // Crop
+  crop_width?: number;
+  crop_height?: number;
+  crop_x?: number | "center";
+  crop_y?: number | "center";
+  crop_type?: "trim" | "poi" | "face";
+  // Format / quality
+  format?: SirvFormat;
+  quality?: number;
+  // Colour / light
   grayscale?: boolean;
+  colortone?: SirvColortone;
+  brightness?: number;
+  contrast?: number;
+  saturation?: number;
+  hue?: number;
+  // Effects
   blur?: number;
+  sharpen?: number;
   rotate?: number;
+  flip?: boolean;
+  flop?: boolean;
+  // Watermark / overlay
   watermark?: {
     image: string;
-    position?: string;
-    scale?: number;
+    position?: SirvPosition | "tile";
+    scale_width?: number;
+    scale_height?: number;
     opacity?: number;
+    rotate?: number;
   };
   profile?: string;
   extra_params?: Record<string, string | number | boolean>;
@@ -60,24 +112,54 @@ export interface ImageOptions {
 export function imageParams(opts: ImageOptions): URLSearchParams {
   const params = new URLSearchParams();
   const set = (k: string, v: string | number) => params.set(k, String(v));
-  if (opts.width) set("w", opts.width);
-  if (opts.height) set("h", opts.height);
-  if (opts.quality) set("q", opts.quality);
-  if (opts.format && opts.format !== "auto") set("format", opts.format);
+  const num = (k: string, v: number | undefined) => {
+    if (typeof v === "number") set(k, v);
+  };
+
+  // Resize
+  num("w", opts.width);
+  num("h", opts.height);
+  num("s", opts.longest);
+  num("thumbnail", opts.thumbnail);
   if (opts.scale_mode) set("scale.option", opts.scale_mode);
-  if (opts.crop_aspect_ratio) set("crop.aspectratio", opts.crop_aspect_ratio);
+
+  // Crop
+  num("cw", opts.crop_width);
+  num("ch", opts.crop_height);
+  if (opts.crop_x !== undefined) set("cx", opts.crop_x);
+  if (opts.crop_y !== undefined) set("cy", opts.crop_y);
   if (opts.crop_type) set("crop.type", opts.crop_type);
-  if (opts.grayscale) set("grayscale", "1");
-  if (typeof opts.blur === "number") set("blur", opts.blur);
-  if (typeof opts.rotate === "number") set("rotate", opts.rotate);
-  if (opts.profile) set("profile", opts.profile);
+
+  // Format / quality
+  if (opts.format) set("format", opts.format);
+  num("q", opts.quality);
+
+  // Colour / light
+  if (opts.grayscale) set("grayscale", "true");
+  if (opts.colortone) set("colortone", opts.colortone);
+  num("brightness", opts.brightness);
+  num("contrast", opts.contrast);
+  num("saturation", opts.saturation);
+  num("hue", opts.hue);
+
+  // Effects
+  num("blur", opts.blur);
+  num("sharpen", opts.sharpen);
+  num("rotate", opts.rotate);
+  if (opts.flip) set("flip", "yes");
+  if (opts.flop) set("flop", "yes");
+
+  // Watermark / overlay
   if (opts.watermark) {
-    set("watermark.image", opts.watermark.image);
+    set("watermark", opts.watermark.image);
     if (opts.watermark.position) set("watermark.position", opts.watermark.position);
-    if (typeof opts.watermark.scale === "number") set("watermark.scale", opts.watermark.scale);
-    if (typeof opts.watermark.opacity === "number")
-      set("watermark.opacity", opts.watermark.opacity);
+    num("watermark.scale.width", opts.watermark.scale_width);
+    num("watermark.scale.height", opts.watermark.scale_height);
+    num("watermark.opacity", opts.watermark.opacity);
+    num("watermark.rotate", opts.watermark.rotate);
   }
+
+  if (opts.profile) set("profile", opts.profile);
   for (const [k, v] of Object.entries(opts.extra_params ?? {})) set(k, String(v));
   return params;
 }
