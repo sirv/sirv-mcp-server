@@ -188,7 +188,9 @@ npm run lint        # biome
 
 ## Links
 
+- Functionality overview & example prompts: [`docs/overview.md`](docs/overview.md)
 - Sirv REST API docs: https://sirv.com/help/articles/sirv-rest-api/
+- Sirv dynamic imaging (URL params): https://sirv.com/help/articles/dynamic-imaging/
 - Internal API gotchas: [`docs/api-gotchas.md`](docs/api-gotchas.md)
 
 ## License
