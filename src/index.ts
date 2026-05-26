@@ -1,10 +1,21 @@
-import { ConfigError, loadConfig } from "./config.js";
+import { ConfigError, type SirvConfig, loadConfig } from "./config.js";
 import { logger } from "./logger.js";
 import { createServer } from "./server.js";
+import { startHttp } from "./transports/http.js";
 import { startStdio } from "./transports/stdio.js";
 
 async function main(): Promise<void> {
-  let config;
+  const transport = (process.env.SIRV_MCP_TRANSPORT ?? "stdio").toLowerCase();
+
+  if (transport === "http" || transport === "sse") {
+    // Credentials are supplied per-request via headers (or env as fallback),
+    // so we do not load config at startup here.
+    const port = Number(process.env.PORT ?? 3000);
+    await startHttp(port);
+    return;
+  }
+
+  let config: SirvConfig;
   try {
     config = loadConfig();
   } catch (error) {
@@ -16,8 +27,6 @@ async function main(): Promise<void> {
   }
 
   const server = createServer(config);
-
-  // Milestone 1 ships stdio only. HTTP/SSE transport comes later.
   await startStdio(server);
 }
 

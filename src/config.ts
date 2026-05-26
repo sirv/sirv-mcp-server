@@ -25,9 +25,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SirvConfig {
   if (!clientSecret) missing.push("SIRV_CLIENT_SECRET");
   if (missing.length > 0) {
     throw new ConfigError(
-      `Missing required environment variable(s): ${missing.join(", ")}. ` +
-        "Create an API client in the Sirv dashboard (Settings -> API) and set " +
-        "SIRV_CLIENT_ID and SIRV_CLIENT_SECRET.",
+      `Missing required environment variable(s): ${missing.join(", ")}. Create an API client in the Sirv dashboard (Settings -> API) and set SIRV_CLIENT_ID and SIRV_CLIENT_SECRET.`,
     );
   }
 

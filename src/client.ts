@@ -22,7 +22,12 @@ export class SirvApiError extends Error {
 interface RequestOptions {
   method?: "GET" | "POST" | "DELETE";
   query?: Record<string, string | number | boolean | undefined>;
+  /** JSON body. Mutually exclusive with rawBody. */
   body?: unknown;
+  /** Raw bytes (e.g. file upload). Sent as-is with the given contentType. */
+  rawBody?: Uint8Array | Buffer | string;
+  /** Content-Type for rawBody. Defaults to application/octet-stream. */
+  contentType?: string;
 }
 
 /**
@@ -39,29 +44,46 @@ export class SirvClient {
   }
 
   async request<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
-    return this.send<T>(path, opts, false);
+    return this.send<T>(path, opts, false, 0);
   }
 
-  private async send<T>(path: string, opts: RequestOptions, isRetry: boolean): Promise<T> {
+  private async send<T>(
+    path: string,
+    opts: RequestOptions,
+    didAuthRetry: boolean,
+    rateLimitAttempt: number,
+  ): Promise<T> {
     const url = new URL(`${this.config.baseUrl}${path}`);
     for (const [key, value] of Object.entries(opts.query ?? {})) {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
 
     const token = await this.tokens.getToken();
+    const isRaw = opts.rawBody !== undefined;
     const res = await fetch(url, {
       method: opts.method ?? "GET",
       headers: {
         Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
+        "Content-Type": isRaw
+          ? (opts.contentType ?? "application/octet-stream")
+          : "application/json",
       },
-      body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      body: isRaw ? opts.rawBody : opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
 
-    if (res.status === 401 && !isRetry) {
+    if (res.status === 401 && !didAuthRetry) {
       logger.warn("Got 401 from Sirv; refreshing token and retrying once");
       this.tokens.invalidate();
-      return this.send<T>(path, opts, true);
+      return this.send<T>(path, opts, true, rateLimitAttempt);
+    }
+
+    if (res.status === 429 && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+      const waitMs = retryAfterMs(res, rateLimitAttempt);
+      logger.warn(`Rate limited by Sirv (429); backing off ${waitMs}ms`, {
+        attempt: rateLimitAttempt + 1,
+      });
+      await delay(waitMs);
+      return this.send<T>(path, opts, didAuthRetry, rateLimitAttempt + 1);
     }
 
     if (!res.ok) {
@@ -70,6 +92,22 @@ export class SirvClient {
 
     return parseBody<T>(res);
   }
+}
+
+const MAX_RATE_LIMIT_RETRIES = 3;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Honor Retry-After if present, else exponential backoff (1s, 2s, 4s) + jitter. */
+function retryAfterMs(res: Response, attempt: number): number {
+  const header = res.headers.get("retry-after");
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return Math.min(seconds * 1000, 30_000);
+  }
+  return 2 ** attempt * 1000 + Math.floor(Math.random() * 250);
 }
 
 async function parseBody<T>(res: Response): Promise<T> {
@@ -105,7 +143,8 @@ async function toSirvError(res: Response): Promise<SirvError> {
       hint = "Authentication failed - check SIRV_CLIENT_ID / SIRV_CLIENT_SECRET.";
       break;
     case 403:
-      hint = "The API client lacks the scope for this action. Check its permissions in the Sirv dashboard.";
+      hint =
+        "The API client lacks the scope for this action. Check its permissions in the Sirv dashboard.";
       break;
     case 404:
       hint = "The resource or file path was not found. Verify the path starts with '/'.";

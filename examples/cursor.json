@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "sirv": {
+      "command": "npx",
+      "args": ["-y", "@sirv/mcp-server"],
+      "env": {
+        "SIRV_CLIENT_ID": "your-client-id",
+        "SIRV_CLIENT_SECRET": "your-client-secret",
+        "SIRV_ACCOUNT_ALIAS": "your-account-alias"
+      }
+    }
+  }
+}
