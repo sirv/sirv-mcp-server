@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
 import { filePath } from "../schemas.js";
-import { cdnBase, encodePath } from "../url.js";
+import { encodePath, resolveCdnBase } from "../url.js";
 import { fail, ok } from "./result.js";
 
 export function registerSpinVideoTools(
@@ -102,16 +102,16 @@ EXAMPLE PROMPTS: "Embed code for /spins/coin.spin."`,
         account_alias: z
           .string()
           .optional()
-          .describe("Account alias or CDN base, if not set via env."),
+          .describe("Override the CDN domain. Auto-detected if omitted."),
       },
     },
     async ({ filename, width, height, account_alias }) => {
-      const base = cdnBase(config, account_alias);
+      const base = await resolveCdnBase(client, config, account_alias);
       if (!base) {
         return fail({
           code: "NO_CDN_DOMAIN",
-          message: "Cannot build embed code without the account CDN domain.",
-          hint: "Set SIRV_ACCOUNT_ALIAS or pass account_alias.",
+          message: "Could not determine the account CDN domain.",
+          hint: "Check credentials, or pass account_alias explicitly.",
         });
       }
       const src = `${base}${encodePath(filename)}`;
@@ -147,16 +147,19 @@ EXAMPLE PROMPTS: "Build a 1280-wide WebM URL for /videos/demo.mp4."`,
           .record(z.union([z.string(), z.number(), z.boolean()]))
           .optional()
           .describe("Raw Sirv query params to append verbatim."),
-        account_alias: z.string().optional(),
+        account_alias: z
+          .string()
+          .optional()
+          .describe("Override the CDN domain. Auto-detected if omitted."),
       },
     },
     async (args) => {
-      const base = cdnBase(config, args.account_alias);
+      const base = await resolveCdnBase(client, config, args.account_alias);
       if (!base) {
         return fail({
           code: "NO_CDN_DOMAIN",
-          message: "Cannot build URL without the account CDN domain.",
-          hint: "Set SIRV_ACCOUNT_ALIAS or pass account_alias.",
+          message: "Could not determine the account CDN domain.",
+          hint: "Check credentials, or pass account_alias explicitly.",
         });
       }
       const params = new URLSearchParams();
@@ -167,6 +170,58 @@ EXAMPLE PROMPTS: "Build a 1280-wide WebM URL for /videos/demo.mp4."`,
       for (const [k, v] of Object.entries(args.extra_params ?? {})) params.set(k, String(v));
       const qs = params.toString();
       return ok({ url: `${base}${encodePath(args.file_path)}${qs ? `?${qs}` : ""}` });
+    },
+  );
+
+  server.registerTool(
+    "sirv_export_spin_360",
+    {
+      title: "Export a 360 spin for a marketplace",
+      description: `Generate a marketplace-ready ZIP of 360 spin frames that meets a retailer's exact dimension/format/naming requirements, and get the download URL. Supports Amazon, Walmart, Home Depot, Lowe's, Grainger and MSC Direct. You must supply that retailer's product identifier.
+
+USE THIS WHEN: "Export the spin /spins/sku-1234.spin for Amazon (ASIN B0xxxxxxx)", "Make a Walmart 360 zip for this spin (GTIN ...)".
+DO NOT USE FOR: converting a spin to a video (use sirv_spin_to_video) or general zipping (use sirv_zip_files).
+
+IDENTIFIER per marketplace: amazon=ASIN, walmart=GTIN, homedepot=OMSID (optional spin_number), lowes=barcode, grainger=SKU, msc=MSC ID.
+
+EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
+      inputSchema: {
+        filename: filePath.describe("Path to the .spin file."),
+        marketplace: z
+          .enum(["amazon", "walmart", "homedepot", "lowes", "grainger", "msc"])
+          .describe("Target retailer."),
+        identifier: z
+          .string()
+          .min(1)
+          .describe("The retailer's product identifier (see description)."),
+        spin_number: z
+          .number()
+          .int()
+          .optional()
+          .describe("Home Depot only: spin number if the product has more than one spin."),
+      },
+    },
+    async ({ filename, marketplace, identifier, spin_number }) => {
+      const map: Record<string, { path: string; key: string }> = {
+        amazon: { path: "/files/spin2amazon360", key: "asin" },
+        walmart: { path: "/files/spin2walmart360", key: "gtin" },
+        homedepot: { path: "/files/spin2homedepot360", key: "omsid" },
+        lowes: { path: "/files/spin2lowes360", key: "barcode" },
+        grainger: { path: "/files/spin2grainger360", key: "sku" },
+        msc: { path: "/files/spin2msc360", key: "mscid" },
+      };
+      const target = map[marketplace];
+      if (!target) {
+        return fail({ code: "BAD_MARKETPLACE", message: `Unknown marketplace: ${marketplace}.` });
+      }
+      const body: Record<string, unknown> = { filename, [target.key]: identifier };
+      if (marketplace === "homedepot" && spin_number !== undefined) body.spinNumber = spin_number;
+      try {
+        const result = await client.request(target.path, { method: "POST", body });
+        return ok({ marketplace, filename, result });
+      } catch (error) {
+        return fail(error);
+      }
     },
   );
 }

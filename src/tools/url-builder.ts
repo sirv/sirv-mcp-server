@@ -1,8 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
 import { filePath } from "../schemas.js";
-import { buildImageUrl, cdnBase, imageParams } from "../url.js";
+import { buildImageUrl, imageParams, resolveCdnBase } from "../url.js";
 import { fail, ok } from "./result.js";
 
 const PARAM_DOCS: Record<string, string> = {
@@ -23,7 +24,11 @@ const PARAM_DOCS: Record<string, string> = {
   profile: "named Sirv profile",
 };
 
-export function registerUrlBuilderTools(server: McpServer, config: SirvConfig): void {
+export function registerUrlBuilderTools(
+  server: McpServer,
+  client: SirvClient,
+  config: SirvConfig,
+): void {
   server.registerTool(
     "sirv_build_image_url",
     {
@@ -37,14 +42,13 @@ USE THIS WHEN:
 
 DO NOT USE FOR:
 - Uploading a new image (use sirv_upload_file first).
-- AI edits like background removal (use sirv_ai_remove_background; then build a URL for the result).
 - Permanently changing the source (transformations are URL-based and cached at the CDN).
 
 PARAMETER NOTES:
 - file_path must start with '/'; it is URL-encoded automatically.
 - If only width OR height is given, aspect ratio is preserved. With both, default is 'fit' (no crop); pass scale_mode='fill' to crop to exact dimensions.
 - format 'auto' lets Sirv negotiate WebP/AVIF/JPEG per browser - prefer it unless a specific format is requested. Only pass quality when the user asks for one.
-- Needs the account CDN domain: set SIRV_ACCOUNT_ALIAS, or pass account_alias.
+- The account CDN domain is detected automatically from your account. Pass account_alias only to override it (e.g. a custom domain).
 
 OUTPUT: { "url": "https://<alias>.sirv.com/path?w=...", "summary": "..." }`,
       inputSchema: {
@@ -111,16 +115,18 @@ OUTPUT: { "url": "https://<alias>.sirv.com/path?w=...", "summary": "..." }`,
         account_alias: z
           .string()
           .optional()
-          .describe("Account alias or full CDN base URL, if not set via SIRV_ACCOUNT_ALIAS."),
+          .describe(
+            "Override the CDN domain (account alias or full base URL). Auto-detected if omitted.",
+          ),
       },
     },
     async (args) => {
-      const base = cdnBase(config, args.account_alias);
+      const base = await resolveCdnBase(client, config, args.account_alias);
       if (!base) {
         return fail({
           code: "NO_CDN_DOMAIN",
-          message: "Cannot build URL without the account CDN domain.",
-          hint: "Set SIRV_ACCOUNT_ALIAS (e.g. my-account) or pass account_alias.",
+          message: "Could not determine the account CDN domain.",
+          hint: "Check credentials, or pass account_alias explicitly.",
         });
       }
 

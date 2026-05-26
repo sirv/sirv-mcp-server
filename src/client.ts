@@ -38,6 +38,7 @@ interface RequestOptions {
  */
 export class SirvClient {
   private readonly tokens: TokenManager;
+  private cdnUrlPromise?: Promise<string | undefined>;
 
   constructor(private readonly config: SirvConfig) {
     this.tokens = new TokenManager(config);
@@ -45,6 +46,20 @@ export class SirvClient {
 
   async request<T = unknown>(path: string, opts: RequestOptions = {}): Promise<T> {
     return this.send<T>(path, opts, false, 0);
+  }
+
+  /**
+   * Resolve the account's CDN delivery base (e.g. https://demo.sirv.com) for
+   * the local URL-builder tools. Fetched once from GET /account and cached.
+   * Returns undefined if the call fails (caller falls back to env/override).
+   */
+  async getCdnUrl(): Promise<string | undefined> {
+    if (!this.cdnUrlPromise) {
+      this.cdnUrlPromise = this.request<{ cdnURL?: string }>("/account")
+        .then((a) => a?.cdnURL?.replace(/\/+$/, ""))
+        .catch(() => undefined);
+    }
+    return this.cdnUrlPromise;
   }
 
   private async send<T>(

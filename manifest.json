@@ -1,0 +1,50 @@
+{
+  "dxt_version": "0.1",
+  "name": "sirv",
+  "display_name": "Sirv",
+  "version": "0.1.0",
+  "description": "Manage your Sirv media library (DAM, image/video CDN, 360 spin) from Claude in plain language.",
+  "long_description": "Official Model Context Protocol server for Sirv. Search, upload, organize, tag and transform your Sirv assets, build CDN URLs, and read account usage - all by chatting with Claude. Provide your Sirv API Client ID and Secret (Sirv dashboard -> Settings -> API).",
+  "author": {
+    "name": "Sirv",
+    "url": "https://sirv.com"
+  },
+  "homepage": "https://sirv.com",
+  "documentation": "https://github.com/ishugurov/sirv-mcp-server",
+  "license": "MIT",
+  "keywords": ["sirv", "cdn", "dam", "images", "media", "360-spin"],
+  "server": {
+    "type": "node",
+    "entry_point": "index.cjs",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/index.cjs"],
+      "env": {
+        "SIRV_CLIENT_ID": "${user_config.client_id}",
+        "SIRV_CLIENT_SECRET": "${user_config.client_secret}",
+        "SIRV_ACCOUNT_ALIAS": "${user_config.account_alias}"
+      }
+    }
+  },
+  "user_config": {
+    "client_id": {
+      "type": "string",
+      "title": "Sirv Client ID",
+      "description": "API client ID from the Sirv dashboard (Settings -> API).",
+      "required": true
+    },
+    "client_secret": {
+      "type": "string",
+      "title": "Sirv Client Secret",
+      "description": "API client secret. Stored securely by Claude Desktop.",
+      "sensitive": true,
+      "required": true
+    },
+    "account_alias": {
+      "type": "string",
+      "title": "Account alias (optional)",
+      "description": "Only needed to override the CDN domain (e.g. a custom domain). Auto-detected from your account otherwise.",
+      "required": false
+    }
+  }
+}

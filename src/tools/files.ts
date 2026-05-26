@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SirvClient } from "../client.js";
@@ -331,6 +332,84 @@ EXAMPLE PROMPTS: "Add tags 'autumn' and 'menswear' to /aw26/jacket.jpg.", "Set a
       try {
         await client.request("/files/meta", { method: "POST", query: { filename }, body });
         return ok({ success: true, filename, set: Object.keys(body) });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "sirv_zip_files",
+    {
+      title: "Zip Sirv files into a downloadable archive",
+      description: `Create a ZIP archive from a list of files and/or folders in the account and get a download URL. Runs as an async job; this tool starts it and polls briefly for the result.
+
+USE THIS WHEN: "Zip up everything in /aw26/final and give me a download link", "Bundle these three images into a zip".
+DO NOT USE FOR: downloading a single file, or deleting files (use sirv_delete_file / sirv_delete_folder).
+
+EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip the folder /campaigns/bf2026."`,
+      inputSchema: {
+        filenames: z
+          .array(filePath)
+          .min(1)
+          .describe("Absolute paths of files and/or folders to include in the archive."),
+        zip_filename: z
+          .string()
+          .optional()
+          .describe("Optional name/path for the resulting .zip file."),
+      },
+    },
+    async ({ filenames, zip_filename }) => {
+      try {
+        const started = await client.request<{ id?: string }>("/files/zip", {
+          method: "POST",
+          body: { filenames, ...(zip_filename ? { zipFilename: zip_filename } : {}) },
+        });
+        const id = started?.id;
+        if (!id) return ok({ status: "processing", note: "No job id returned." });
+        for (let i = 0; i < 15; i++) {
+          await sleep(2000);
+          const job = await client.request<{ progress?: number; result?: unknown }>("/files/zip", {
+            query: { id },
+          });
+          if (typeof job?.progress === "number" && job.progress >= 100) {
+            return ok({ status: "completed", jobId: id, result: job.result });
+          }
+        }
+        return ok({ status: "processing", jobId: id, note: "Still zipping after 30s." });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "sirv_get_signed_url",
+    {
+      title: "Get a JWT-protected (signed) Sirv URL",
+      description: `Generate a time-limited, signed URL token for a file in a JWT-protected folder. Use to grant temporary access to a private file. Requires JWT folder protection to already be enabled on the account and the matching JWT secret key.
+
+USE THIS WHEN: "Give me a signed link to /private/contract.pdf that expires in 1 hour."
+DO NOT USE FOR: public files (use sirv_build_image_url), or enabling JWT protection (done in the dashboard).
+
+EXAMPLE PROMPTS: "Create a 3600-second signed URL for /private/report.pdf."`,
+      inputSchema: {
+        filename: filePath,
+        key: z.string().min(1).describe("The JWT secret key configured for the protected folder."),
+        expires_in: z.number().int().positive().describe("Token lifetime in seconds."),
+        alias: z
+          .string()
+          .optional()
+          .describe("Account alias, if the account has multiple aliases."),
+      },
+    },
+    async ({ filename, key, expires_in, alias }) => {
+      try {
+        const result = await client.request("/files/jwt", {
+          method: "POST",
+          body: { filename, key, expiresIn: expires_in, ...(alias ? { alias } : {}) },
+        });
+        return ok({ filename, token: result });
       } catch (error) {
         return fail(error);
       }

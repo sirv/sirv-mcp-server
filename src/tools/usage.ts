@@ -68,4 +68,55 @@ EXAMPLE PROMPTS: "List the users on my Sirv account.", "How many people are on t
       }
     },
   );
+
+  server.registerTool(
+    "sirv_get_user",
+    {
+      title: "Get a Sirv user's details",
+      description: `Look up one user's name and email by their user ID (the IDs come from sirv_list_users). Use this to turn a user ID into a human-readable name/email.
+
+USE THIS WHEN: "What's the email of user WkGP3hjfklYgN6?", "Who is the owner of this account?" (after listing users).
+DO NOT USE FOR: listing all users (use sirv_list_users first to get IDs).
+
+EXAMPLE PROMPTS: "Get details for user WkGP3hjfklYgN6."`,
+      inputSchema: {
+        user_id: z.string().min(1).describe("The user ID (from sirv_list_users)."),
+      },
+    },
+    async ({ user_id }) => {
+      try {
+        const user = await client.request<Record<string, unknown>>("/user", {
+          query: { userId: user_id },
+        });
+        // Never surface the user's S3 secret.
+        const { s3Secret, ...safe } = user ?? {};
+        void s3Secret;
+        return ok({ userId: user_id, ...safe });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "sirv_get_billing_plan",
+    {
+      title: "Get Sirv billing plan",
+      description: `Get the account's subscription/billing plan: plan name, price (monthly/quarterly/yearly), storage allowance and data-transfer limit.
+
+USE THIS WHEN: "What plan am I on?", "What's my Sirv storage/transfer allowance?", "How much does my current plan cost?"
+DO NOT USE FOR: current usage figures (use sirv_get_usage) or pricing of plans you are not on.
+
+EXAMPLE PROMPTS: "What Sirv plan am I on and what does it include?"`,
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const plan = await client.request("/billing/plan");
+        return ok(plan);
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
 }

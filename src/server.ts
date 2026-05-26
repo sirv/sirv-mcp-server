@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SirvClient } from "./client.js";
 import type { SirvConfig } from "./config.js";
 import { registerAccountTools } from "./tools/account.js";
-import { registerAiFetchTools } from "./tools/ai-fetch.js";
+import { registerFetchTools } from "./tools/fetch.js";
 import { registerFileTools } from "./tools/files.js";
 import { registerFolderTools } from "./tools/folders.js";
 import { registerSpinVideoTools } from "./tools/spin-video.js";
@@ -20,10 +20,10 @@ export function createServer(config: SirvConfig): McpServer {
   registerAccountTools(server, client);
   registerFileTools(server, client);
   registerFolderTools(server, client);
-  registerUrlBuilderTools(server, config);
+  registerUrlBuilderTools(server, client, config);
   registerSpinVideoTools(server, client, config);
   registerUsageTools(server, client);
-  registerAiFetchTools(server, client);
+  registerFetchTools(server, client);
 
   return server;
 }

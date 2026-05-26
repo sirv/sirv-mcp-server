@@ -61,4 +61,46 @@ EXAMPLE PROMPTS: "Delete the folder /tmp/old-tests." (then confirm).`,
       }
     },
   );
+
+  server.registerTool(
+    "sirv_folder_options",
+    {
+      title: "Get or set Sirv folder options",
+      description: `Read a folder's options, or change them. Options: spin scanning (auto-detect 360 spins from numbered frames), spin naming after the folder, and public directory listing. Call with only 'dirname' to read; include any of the boolean fields to update them (and read back the result).
+
+USE THIS WHEN: "Enable 360 spin scanning on /products/sku-1234", "Is public listing on for /aw26?", "Stop naming spins after the folder in /spins".
+DO NOT USE FOR: creating/deleting folders (use sirv_create_folder / sirv_delete_folder).
+
+EXAMPLE PROMPTS: "Turn on spin scanning for /products/raw.", "Show the folder options for /aw26."`,
+      inputSchema: {
+        dirname: dirPath,
+        scan_spins: z.boolean().optional().describe("Enable/disable auto spin scanning."),
+        name_spins_after_folder: z
+          .boolean()
+          .optional()
+          .describe("Name detected spins after the folder."),
+        allow_listing: z.boolean().optional().describe("Allow public directory listing."),
+      },
+    },
+    async ({ dirname, scan_spins, name_spins_after_folder, allow_listing }) => {
+      const body: Record<string, boolean> = {};
+      if (scan_spins !== undefined) body.scanSpins = scan_spins;
+      if (name_spins_after_folder !== undefined)
+        body.nameSpinsAfterFolder = name_spins_after_folder;
+      if (allow_listing !== undefined) body.allowListing = allow_listing;
+      try {
+        if (Object.keys(body).length > 0) {
+          await client.request("/files/options", {
+            method: "POST",
+            query: { filename: dirname },
+            body,
+          });
+        }
+        const options = await client.request("/files/options", { query: { filename: dirname } });
+        return ok({ dirname, updated: Object.keys(body), options });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
 }

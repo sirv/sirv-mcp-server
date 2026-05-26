@@ -16,6 +16,8 @@
   },
   "scripts": {
     "build": "tsup",
+    "build:bundle": "tsup --config tsup.bundle.config.ts",
+    "pack:mcpb": "bash scripts/pack-mcpb.sh",
     "dev": "tsup --watch",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",

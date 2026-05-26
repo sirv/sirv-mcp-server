@@ -11,6 +11,22 @@ export function cdnBase(
   return `https://${alias}.sirv.com`;
 }
 
+interface CdnUrlSource {
+  getCdnUrl(): Promise<string | undefined>;
+}
+
+/**
+ * Resolve the CDN base for the local URL builders, in priority order:
+ * explicit override > SIRV_ACCOUNT_ALIAS > cdnURL fetched from GET /account.
+ */
+export async function resolveCdnBase(
+  client: CdnUrlSource,
+  config: Pick<SirvConfig, "accountAlias">,
+  override?: string,
+): Promise<string | undefined> {
+  return cdnBase(config, override) ?? (await client.getCdnUrl());
+}
+
 /** URL-encode each path segment while preserving slashes. */
 export function encodePath(path: string): string {
   return path

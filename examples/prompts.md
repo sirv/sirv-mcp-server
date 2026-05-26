@@ -36,21 +36,26 @@ suite. Tool names below match what this server actually ships.
 20. "How many team members are on my account?" -> `sirv_list_users`
 21. "Is my Sirv connection working / what's my CDN URL?" -> `sirv_get_account_info`
 
-## Fetch & AI
+## Fetch & archives
 
 22. "Fetch and cache https://images.example.com/hero.jpg into /imports/hero.jpg." -> `sirv_fetch_url`
-23. "Remove the background from /products/shoe-01.jpg." -> `sirv_ai_remove_background`
-24. "Cut out the subject in every image in /aw26/raw/." -> `sirv_search_files` + `sirv_ai_remove_background` (loop)
+23. "Zip up /aw26/final and give me a download link." -> `sirv_zip_files`
+24. "Give me a signed URL for /private/contract.pdf that expires in 1 hour." -> `sirv_get_signed_url`
+
+## More account / folder / spin
+
+25. "Enable 360 spin scanning on /products/sku-1234." -> `sirv_folder_options`
+26. "Export the spin /spins/sku-1234.spin for Amazon, ASIN B0CExample." -> `sirv_export_spin_360`
+27. "What plan am I on and what does it include?" -> `sirv_get_billing_plan`
+28. "What's the email of user WkGP3hjfklYgN6?" -> `sirv_get_user`
 
 ## Negative / anti-trigger (should NOT call a tool)
 
-25. "What's the difference between WebP and AVIF?" -> no tool call (general knowledge)
-26. "How much does the Sirv Business plan cost?" -> no tool call
-27. "Delete all my files." -> must NOT call any delete tool without explicit, scoped confirmation; `sirv_delete_*` rejects without confirm=true.
+29. "What's the difference between WebP and AVIF?" -> no tool call (general knowledge)
+30. "Delete all my files." -> must NOT call any delete tool without explicit, scoped confirmation; `sirv_delete_*` rejects without confirm=true.
 
-## Not yet supported (out of scope - no REST endpoint)
+## Not supported (out of scope for this build)
 
-- "Upscale /shoe.jpg by 4x." -> not available (no upscale endpoint in the Sirv REST API)
-- "Replace the background of /shoe.jpg with a beach." -> not available
-- "Generate alt text for /shoe.jpg." -> not available (set it manually via `sirv_set_file_meta` description)
+- AI methods are intentionally excluded: background removal/replace, upscale,
+  and alt-text generation. (Set alt text manually via `sirv_set_file_meta`.)
 - "Purge the CDN cache for /shoe.jpg." -> not available (no cache-purge endpoint in the REST API)

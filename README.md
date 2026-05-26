@@ -2,8 +2,8 @@
 
 Official [Model Context Protocol](https://modelcontextprotocol.io) server for
 [Sirv](https://sirv.com). Manage your Sirv media library - DAM, image CDN, 360
-spin, video and AI background removal - from Claude, Cursor, Windsurf and any
-other MCP client, in plain language.
+spin and video - from Claude, Cursor, Windsurf and any other MCP client, in
+plain language.
 
 > **60-second pitch:** Point your AI assistant at your Sirv account and say what
 > you want. "Find every PNG in /aw26 with no tags, remove their backgrounds, and
@@ -33,10 +33,25 @@ npm run build
 
 ## Configure your client
 
-### Claude Desktop
+### Claude Desktop - one-click extension (.mcpb, recommended)
 
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or
-`%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+Build a self-contained Desktop Extension and install it through the app, so
+your credentials are entered in editable fields (the secret stored in the OS
+keychain) - no JSON editing:
+
+```bash
+npm install
+npm run pack:mcpb     # produces sirv-mcp.mcpb
+```
+
+Then in Claude Desktop: **Settings -> Extensions -> Install Extension**, pick
+`sirv-mcp.mcpb`, and fill in your **Client ID** and **Client Secret**. The
+account alias field is optional (auto-detected).
+
+### Claude Desktop - manual config
+
+Alternatively, edit `~/Library/Application Support/Claude/claude_desktop_config.json`
+(macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
 
 ```json
 {
@@ -46,8 +61,7 @@ npm run build
       "args": ["-y", "@sirv/mcp-server"],
       "env": {
         "SIRV_CLIENT_ID": "your-client-id",
-        "SIRV_CLIENT_SECRET": "your-client-secret",
-        "SIRV_ACCOUNT_ALIAS": "your-account-alias"
+        "SIRV_CLIENT_SECRET": "your-client-secret"
       }
     }
   }
@@ -56,6 +70,9 @@ npm run build
 
 For local development, replace `command`/`args` with
 `"command": "node", "args": ["/abs/path/to/sirv-mcp/dist/index.js"]`.
+
+> Use **either** the extension **or** a manual `mcpServers` entry, not both -
+> two "sirv" servers would register duplicate tools.
 
 ### Cursor / Windsurf
 
@@ -74,7 +91,7 @@ request via `x-sirv-client-id` / `x-sirv-client-secret` headers.
 | --------------------- | -------- | ----------------------------------------------------- |
 | `SIRV_CLIENT_ID`      | yes\*    | API client ID                                         |
 | `SIRV_CLIENT_SECRET`  | yes\*    | API client secret                                     |
-| `SIRV_ACCOUNT_ALIAS`  | no       | Account alias; required for URL-builder/embed tools   |
+| `SIRV_ACCOUNT_ALIAS`  | no       | Override the CDN domain for URL tools (auto-detected) |
 | `SIRV_API_BASE_URL`   | no       | Override API base (default `https://api.sirv.com/v2`) |
 | `SIRV_MCP_TRANSPORT`  | no       | `stdio` (default) or `http`                           |
 | `PORT`                | no       | HTTP transport port (default 3000)                    |
@@ -94,17 +111,22 @@ request via `x-sirv-client-id` / `x-sirv-client-secret` headers.
 | `sirv_copy_file`           | Copy a file, keeping the original.                                       |
 | `sirv_delete_file`         | Delete one file (requires `confirm=true`).                               |
 | `sirv_set_file_meta`       | Set tags, title, description (alt text), product metadata.               |
+| `sirv_zip_files`           | Zip files/folders into a downloadable archive (async).                   |
+| `sirv_get_signed_url`      | Generate a JWT-protected (signed) URL for a private file.                |
 | `sirv_create_folder`       | Create an empty folder.                                                  |
 | `sirv_delete_folder`       | Delete a folder and contents (async; requires `confirm=true`).           |
+| `sirv_folder_options`      | Get/set folder options (spin scanning, listing).                         |
 | `sirv_build_image_url`     | Build a Sirv CDN transformation URL (local, no API call).                |
 | `sirv_explain_url`         | Parse a Sirv URL into human-readable transformations.                    |
 | `sirv_video_to_spin`       | Create a 360 spin from a video.                                          |
 | `sirv_spin_to_video`       | Render an MP4 from a 360 spin.                                           |
 | `sirv_get_spin_embed_code` | Generate the HTML embed snippet for a spin (local).                      |
 | `sirv_build_video_url`     | Build a Sirv CDN video URL (local).                                     |
+| `sirv_export_spin_360`     | Export a spin as a marketplace-ready ZIP (Amazon, Walmart, etc.).        |
 | `sirv_get_usage`           | Storage and/or data-transfer usage.                                      |
 | `sirv_list_users`          | List account users and roles.                                           |
-| `sirv_ai_remove_background`| AI background removal (async; polls for the result).                     |
+| `sirv_get_user`            | Look up one user's name/email by ID.                                     |
+| `sirv_get_billing_plan`    | Subscription plan, price and allowances.                                 |
 | `sirv_fetch_url`           | Pull a remote URL into Sirv.                                            |
 
 ## Example prompts
@@ -116,7 +138,6 @@ tool-selection benchmark. A few to try:
 - "Find all PNGs in /aw26 tagged 'hero' uploaded in the last 7 days."
 - "Give me a 1080x1080 WebP of /products/shoe-01.jpg cropped to the shoe."
 - "Tag everything in /aw26 with 'autumn' and 'menswear'."
-- "Remove the background from /products/shoe-01.jpg."
 - "How much storage am I using?"
 
 ## Safety
@@ -135,19 +156,23 @@ tool-selection benchmark. A few to try:
 - **HTTP 403** - the API client lacks the required scope; grant it.
 - **HTTP 429** - rate limited; the client backs off and retries. Check
   remaining quota with a usage prompt.
-- **"NO_CDN_DOMAIN"** from URL tools - set `SIRV_ACCOUNT_ALIAS` or pass
-  `account_alias`.
+- **"NO_CDN_DOMAIN"** from URL tools - the account CDN domain could not be
+  detected; check credentials or pass `account_alias`.
 - **File path errors** - paths must be absolute and start with `/`.
 
 ## Known limitations / follow-ups
 
-- No `purge_cache`, AI upscale, AI background **replace**, or AI alt-text
-  generation - the Sirv REST API does not expose these yet. (Alt text can be
-  set manually via `sirv_set_file_meta` description.)
+- No AI tools (background removal/replace, upscale, alt-text generation) and no
+  `purge_cache`. AI methods were intentionally excluded from this build. Alt
+  text can still be set manually via `sirv_set_file_meta` description.
 - `sirv_search_files` returns up to 1000 results; the scroll API for larger
   sets is not yet wrapped.
-- Async jobs (background removal, folder delete) are started and briefly polled;
-  long-running jobs return a job id rather than blocking.
+- Async jobs (zip, folder delete) are briefly polled; long-running jobs return a
+  job id rather than blocking until completion.
+- Still uncovered (lower-priority REST endpoints): account mutation (update,
+  custom domains, sub-accounts, events), POI, 3D model->GLB, tus resumable
+  upload, single-file download, and over-time stats (spins views, aggregated
+  traffic).
 - Image/video URL transformation params cover the common set plus an
   `extra_params` escape hatch; verify advanced params (e.g. watermark) against
   your account.
