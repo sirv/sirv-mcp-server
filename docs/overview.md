@@ -2,10 +2,10 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server that lets an
 AI assistant manage a [Sirv](https://sirv.com) account in plain language.
-**26 tools** covering the core platform: DAM (files & folders), image/video CDN
+**27 tools** covering the core platform: DAM (files & folders), image/video CDN
 URLs, 360 spin, and account/usage.
 
-Authentication uses a Sirv API Client ID/Secret (dashboard -> Settings -> API).
+Authentication uses a Sirv API Client ID/Secret (Sirv app -> Settings -> API access).
 The image/video URL tools need no credentials - they construct CDN URLs locally.
 
 ## What's covered
@@ -14,7 +14,7 @@ The image/video URL tools need no credentials - they construct CDN URLs locally.
 - `sirv_search_files` - Lucene-style search (filename, tags, dates, size, metadata)
 - `sirv_list_folder` - paginated folder contents
 - `sirv_get_file_info` - full info + metadata for one file
-- `sirv_upload_file` - upload a local file
+- `sirv_upload_file` - upload a file from this computer (local installs only; not offered by the hosted server, which cannot read your disk)
 - `sirv_fetch_url` - pull a remote URL into Sirv
 - `sirv_move_file` / `sirv_copy_file` / `sirv_delete_file`
 - `sirv_create_folder` / `sirv_delete_folder` / `sirv_folder_options`
@@ -36,6 +36,7 @@ The image/video URL tools need no credentials - they construct CDN URLs locally.
 
 ### Account & usage
 - `sirv_get_account_info` - also doubles as an auth/connectivity check
+- `sirv_get_profile` - which account this connection is; ChatGPT uses it to label connected accounts
 - `sirv_get_usage` - storage / bandwidth
 - `sirv_list_users` / `sirv_get_user` / `sirv_get_billing_plan`
 

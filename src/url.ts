@@ -1,14 +1,29 @@
 import type { SirvConfig } from "./config.js";
 
+/**
+ * Normalize anything that names a delivery domain into an absolute origin.
+ *
+ * GET /account returns cdnURL WITHOUT a scheme ("igor.sirv.com"), so passing it
+ * straight into a URL builder produced relative-looking, unusable links. Accepts
+ * a bare alias, a bare host, or a full URL.
+ */
+export function normalizeCdnBase(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().replace(/\/+$/, "");
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  // Protocol-relative ("//igor.sirv.com") or a bare host with a dot.
+  if (trimmed.startsWith("//")) return `https:${trimmed}`;
+  if (trimmed.includes(".")) return `https://${trimmed}`;
+  // Otherwise it is an account alias.
+  return `https://${trimmed}.sirv.com`;
+}
+
 /** Resolve the CDN base (https://<alias>.sirv.com) from config or an override. */
 export function cdnBase(
   config: Pick<SirvConfig, "accountAlias">,
   override?: string,
 ): string | undefined {
-  const alias = override ?? config.accountAlias;
-  if (!alias) return undefined;
-  if (alias.startsWith("http")) return alias.replace(/\/+$/, "");
-  return `https://${alias}.sirv.com`;
+  return normalizeCdnBase(override ?? config.accountAlias);
 }
 
 interface CdnUrlSource {
@@ -24,7 +39,7 @@ export async function resolveCdnBase(
   config: Pick<SirvConfig, "accountAlias">,
   override?: string,
 ): Promise<string | undefined> {
-  return cdnBase(config, override) ?? (await client.getCdnUrl());
+  return cdnBase(config, override) ?? normalizeCdnBase(await client.getCdnUrl());
 }
 
 /** URL-encode each path segment while preserving slashes. */
@@ -162,6 +177,43 @@ export function imageParams(opts: ImageOptions): URLSearchParams {
   if (opts.profile) set("profile", opts.profile);
   for (const [k, v] of Object.entries(opts.extra_params ?? {})) set(k, String(v));
   return params;
+}
+
+/**
+ * Preview URLs for the file types that are not themselves images.
+ *
+ * These are the forms Sirv itself uses:
+ * - spin  -> ?w=&h=&image=<frames>&q=50   an animated GIF of the rotation
+ * - spin  -> ?thumb&w=&q=50               a still poster frame (JPEG)
+ * - video -> ?thumbnail=&q=50             a still poster frame (JPEG)
+ * - 3D    -> ?thumbnail=&q=50             a rendered still (PNG)
+ *
+ * `image` is the frame count, clamped to however many the spin actually has, so
+ * it doubles as the weight lever: bytes scale linearly with it. `q` only
+ * affects the JPEG poster - GIF and PNG are palette formats and ignore it.
+ */
+export const SPIN_PREVIEW_FRAMES = 37;
+
+export function spinPreviewUrl(src: string, size: number, frames = SPIN_PREVIEW_FRAMES): string {
+  return `${src}?w=${size}&h=${size}&image=${frames}&q=50`;
+}
+
+/**
+ * A still frame of a spin. Spins do not take ?thumbnail= like videos do - Sirv
+ * answers that with HTTP 400 ("Additional properties not allowed: thumbnail").
+ */
+export function spinPosterUrl(src: string, size: number): string {
+  return `${src}?thumb&w=${size}&q=50`;
+}
+
+/** True when the path names a Sirv 360 spin. */
+export function isSpinPath(path: string): boolean {
+  return /\.spin$/i.test(path);
+}
+
+/** True for the extensions whose preview comes from ?thumbnail rather than the file itself. */
+export function needsThumbPreview(name: string): boolean {
+  return /\.(mp4|mov|webm|m4v|avi|mkv|glb|gltf|usdz|pdf)$/i.test(name);
 }
 
 /** Build a full Sirv image URL from a base, file path and options. */

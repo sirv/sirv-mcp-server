@@ -1,0 +1,220 @@
+/**
+ * Adapters that turn raw Sirv API responses into the flat shapes the widgets
+ * expect. Deliberately defensive: the REST responses are typed loosely (see
+ * docs/api-gotchas.md) and a widget must never be the reason a tool call fails,
+ * so anything unrecognised degrades to an empty list rather than throwing.
+ */
+
+export interface GalleryItem {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+  contentType?: string;
+  size?: number;
+  mtime?: string;
+}
+
+export interface GalleryPayload extends Record<string, unknown> {
+  kind: "gallery";
+  source: "search" | "folder";
+  cdnBase: string | null;
+  items: GalleryItem[];
+  total: number;
+  query?: string;
+  dirname?: string;
+  continuation?: string;
+}
+
+/**
+ * Folders first, then natural alphabetical - "file2" before "file10", and case
+ * differences ignored. Sirv returns readdir in its own order and search hits
+ * frequently share an identical relevance score, so without this the grid looks
+ * shuffled.
+ */
+export function sortGalleryItems(items: GalleryItem[]): GalleryItem[] {
+  return [...items].sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+  });
+}
+
+export function galleryFromSearch(
+  result: unknown,
+  cdnBase: string | undefined,
+  query: string,
+  options: { sorted?: boolean } = {},
+): GalleryPayload {
+  const root = asRecord(result);
+  const hits = firstArray(root, ["hits", "results", "files", "contents", "data"]);
+  const items = hits
+    .map((hit) => toGalleryItem(hit))
+    .filter((item): item is GalleryItem => item !== undefined);
+  return {
+    kind: "gallery",
+    source: "search",
+    cdnBase: cdnBase ?? null,
+    // Only when the caller did not ask for a specific order - an explicit sort
+    // must survive.
+    items: options.sorted === false ? items : sortGalleryItems(items),
+    total: totalOf(root, items.length),
+    query,
+  };
+}
+
+export function galleryFromReaddir(
+  result: unknown,
+  cdnBase: string | undefined,
+  dirname: string,
+): GalleryPayload {
+  const root = asRecord(result);
+  const entries = firstArray(root, ["contents", "files", "entries", "data"]);
+  const items = entries
+    .map((entry) => toGalleryItem(entry, dirname))
+    .filter((item): item is GalleryItem => item !== undefined);
+  const continuation = str(root?.continuation);
+  return {
+    kind: "gallery",
+    source: "folder",
+    cdnBase: cdnBase ?? null,
+    items: sortGalleryItems(items),
+    total: totalOf(root, items.length),
+    dirname,
+    ...(continuation ? { continuation } : {}),
+  };
+}
+
+export interface UsagePayload extends Record<string, unknown> {
+  kind: "usage";
+  storage: { used: number; total?: number; files?: number } | null;
+  transfer: {
+    total: number;
+    from?: string;
+    to?: string;
+    series: Array<{ label: string; bytes: number }>;
+  } | null;
+}
+
+export function usagePayload(storageRaw: unknown, transferRaw: unknown): UsagePayload {
+  return { kind: "usage", storage: toStorage(storageRaw), transfer: toTransfer(transferRaw) };
+}
+
+function toStorage(raw: unknown): UsagePayload["storage"] {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const used = num(rec.used) ?? num(rec.storageUsed) ?? num(rec.bytes);
+  if (used === undefined) return null;
+  const quota =
+    num(rec.total) ?? num(rec.quota) ?? num(rec.limit) ?? plus(used, num(rec.remaining));
+  const files = num(rec.files) ?? num(rec.fileCount) ?? num(rec.count);
+  return {
+    used,
+    ...(quota !== undefined ? { total: quota } : {}),
+    ...(files !== undefined ? { files } : {}),
+  };
+}
+
+function toTransfer(raw: unknown): UsagePayload["transfer"] {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+
+  const points = firstArray(rec, ["stats", "data", "series", "items", "results"]);
+  const series = points
+    .map((point) => {
+      const p = asRecord(point);
+      if (!p) return undefined;
+      const bytes = num(p.size) ?? num(p.bytes) ?? num(p.transfer) ?? num(p.value) ?? num(p.total);
+      const label = str(p.date) ?? str(p.day) ?? str(p.key) ?? str(p.timestamp);
+      if (bytes === undefined || !label) return undefined;
+      return { label: label.slice(0, 10), bytes };
+    })
+    .filter((point): point is { label: string; bytes: number } => point !== undefined);
+
+  const total =
+    num(rec.total) ?? num(rec.size) ?? series.reduce((sum, point) => sum + point.bytes, 0);
+  if (total === undefined && series.length === 0) return null;
+
+  return {
+    total: total ?? 0,
+    from: str(rec.from) ?? series[0]?.label,
+    to: str(rec.to) ?? series[series.length - 1]?.label,
+    series,
+  };
+}
+
+/**
+ * Sirv returns entries in a few different shapes depending on the endpoint
+ * (readdir gives bare filenames relative to the folder; search returns full
+ * paths, sometimes wrapped in an Elasticsearch-style _source).
+ */
+function toGalleryItem(entry: unknown, dirname?: string): GalleryItem | undefined {
+  const raw = asRecord(entry);
+  if (!raw) return undefined;
+  const rec = asRecord(raw._source) ?? raw;
+
+  const explicitPath = str(rec.filename) ?? str(rec.path) ?? str(rec.file);
+  const bareName = str(rec.name) ?? str(rec.basename);
+  const path = explicitPath?.startsWith("/")
+    ? explicitPath
+    : joinPath(str(rec.dirname) ?? dirname, explicitPath ?? bareName);
+  if (!path) return undefined;
+
+  const isDirectory =
+    rec.isDirectory === true || rec.isFolder === true || rec.contentType === "folder";
+
+  return {
+    path,
+    name: bareName ?? path.split("/").pop() ?? path,
+    isDirectory,
+    contentType: str(rec.contentType) ?? str(rec.mimeType),
+    size: num(rec.size),
+    mtime: str(rec.mtime) ?? str(rec.modified) ?? str(rec.mtimeMs),
+  };
+}
+
+function joinPath(dir: string | undefined, name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  if (name.startsWith("/")) return name;
+  const base = (dir ?? "/").replace(/\/+$/, "");
+  return `${base}/${name}`;
+}
+
+function totalOf(root: Record<string, unknown> | undefined, fallback: number): number {
+  const total = num(root?.total) ?? num(root?.count);
+  if (typeof total === "number") return total;
+  const nested = asRecord(root?.total);
+  return num(nested?.value) ?? fallback;
+}
+
+function firstArray(root: Record<string, unknown> | undefined, keys: string[]): unknown[] {
+  if (!root) return [];
+  for (const key of keys) {
+    const value = root[key];
+    if (Array.isArray(value)) return value;
+    // Elasticsearch nests the list one level deeper: { hits: { hits: [...] } }.
+    const nested = asRecord(value);
+    if (nested) {
+      for (const inner of keys) {
+        if (Array.isArray(nested[inner])) return nested[inner] as unknown[];
+      }
+    }
+  }
+  return [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function plus(a: number, b: number | undefined): number | undefined {
+  return b === undefined ? undefined : a + b;
+}

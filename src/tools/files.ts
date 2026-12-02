@@ -3,9 +3,21 @@ import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { SirvClient } from "../client.js";
-import { REQUIRE_CONFIRM, confirm, filePath } from "../schemas.js";
-import { fail, ok } from "./result.js";
+import { SirvApiError, type SirvClient } from "../client.js";
+import type { SirvConfig } from "../config.js";
+import {
+  ADDITIVE,
+  DESTRUCTIVE,
+  READ_ONLY,
+  TRASH_NOTE,
+  confirm,
+  confirmationRequired,
+  filePath,
+} from "../schemas.js";
+import { widgetMeta } from "../ui/index.js";
+import { galleryFromReaddir, galleryFromSearch } from "../ui/payloads.js";
+import { resolveCdnBase } from "../url.js";
+import { fail, ok, okUi } from "./result.js";
 
 const CONTENT_TYPES: Record<string, string> = {
   jpg: "image/jpeg",
@@ -26,11 +38,23 @@ function guessContentType(name: string): string {
   return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
-export function registerFileTools(server: McpServer, client: SirvClient): void {
+export function registerFileTools(
+  server: McpServer,
+  client: SirvClient,
+  config: SirvConfig,
+  options: { localFiles: boolean },
+): void {
+  // Reading a path only makes sense on the user's own machine. On the hosted
+  // server it could never find their file - and would instead read the
+  // server's disk on behalf of whoever asked.
+  if (options.localFiles) registerUploadTool(server, client);
+
   server.registerTool(
     "sirv_search_files",
     {
+      _meta: widgetMeta("gallery"),
       title: "Search Sirv files",
+      annotations: READ_ONLY,
       description: `Search the Sirv account for files and folders using a Lucene-style query string. This is the right tool for any "find / show me all files that match X" request, including filters by filename, extension, folder, content type, size, created/modified date, tags, title, description and product metadata.
 
 USE THIS WHEN:
@@ -47,7 +71,9 @@ EXAMPLE PROMPTS THAT SHOULD TRIGGER THIS:
 - "Find all PNGs uploaded last week tagged 'hero'." -> query: extension:.png AND meta.tags:hero AND ctime:[now-7d TO now]
 - "Which files in /products are larger than 5 MB?" -> query: dirname:\\/products AND size:[5242880 TO *]
 
-Returns up to 1000 results per call (use 'from'/'size' to page). For very large result sets, the scroll API exists but is not yet exposed as a tool.`,
+Deleted files in /.Trash are EXCLUDED by default - pass include_trash=true to see them.
+
+Returns a compact list: { total, returned, files: [{path, name, isDirectory, size, contentType, mtime}], query }. Up to 1000 results per call (use 'from'/'size' to page). For very large result sets, the scroll API exists but is not yet exposed as a tool.`,
       inputSchema: {
         query: z
           .string()
@@ -71,15 +97,44 @@ Returns up to 1000 results per call (use 'from'/'size' to page). For very large 
           .record(z.enum(["asc", "desc"]))
           .optional()
           .describe('Sort order, e.g. {"filename.raw":"asc"} or {"mtime":"desc"}.'),
+        include_trash: z
+          .boolean()
+          .optional()
+          .describe(
+            "Include files in /.Trash (deleted). Default false - deleted files are hidden, because they are rarely what the user means and they crowd out live results.",
+          ),
       },
     },
-    async ({ query, from, size, sort }) => {
+    async ({ query, from, size, sort, include_trash }) => {
+      // Deleted files live under /.Trash and otherwise surface alongside live
+      // ones, which sends the model back to search again with a narrower query.
+      const effectiveQuery = include_trash ? query : `(${query}) AND NOT dirname:*Trash*`;
       try {
         const result = await client.request("/files/search", {
           method: "POST",
-          body: { query, from, size: size ?? 100, sort },
+          body: { query: effectiveQuery, from, size: size ?? 100, sort },
         });
-        return ok(result);
+        const base = await resolveCdnBase(client, config);
+        // An explicit sort request wins; otherwise order alphabetically, since
+        // Sirv hands back ties on relevance in no meaningful order.
+        const gallery = galleryFromSearch(result, base, query, { sorted: sort === undefined });
+        // The raw response is an Elasticsearch envelope - _index, _score,
+        // _routing and sort keys on every hit, ~4.5x the useful payload. The
+        // model only needs the file facts.
+        return okUi(
+          {
+            total: gallery.total,
+            returned: gallery.items.length,
+            files: gallery.items,
+            query: effectiveQuery,
+            ...(include_trash
+              ? {}
+              : {
+                  note: "Deleted files (/.Trash) excluded. Pass include_trash=true to include them.",
+                }),
+          },
+          gallery,
+        );
       } catch (error) {
         return fail(error);
       }
@@ -89,7 +144,9 @@ Returns up to 1000 results per call (use 'from'/'size' to page). For very large 
   server.registerTool(
     "sirv_list_folder",
     {
+      _meta: widgetMeta("gallery"),
       title: "List Sirv folder contents",
+      annotations: READ_ONLY,
       description: `List the immediate contents (files and sub-folders) of one folder on Sirv. Returns filename, content type, size, modified time and whether each entry is a directory. Paginated at 100 entries per page via a continuation token.
 
 USE THIS WHEN:
@@ -117,7 +174,8 @@ EXAMPLE PROMPTS: "Show me everything in the /aw26 folder.", "What's inside /prod
         const result = await client.request("/files/readdir", {
           query: { dirname, continuation },
         });
-        return ok(result);
+        const base = await resolveCdnBase(client, config);
+        return okUi(result, galleryFromReaddir(result, base, dirname));
       } catch (error) {
         return fail(error);
       }
@@ -128,6 +186,7 @@ EXAMPLE PROMPTS: "Show me everything in the /aw26 folder.", "What's inside /prod
     "sirv_get_file_info",
     {
       title: "Get Sirv file info & metadata",
+      annotations: READ_ONLY,
       description: `Get full information about a single known file: size, content type, created/modified time, plus its metadata (tags, title, description, product fields, approval). Use when the user references one specific file by path.
 
 USE THIS WHEN:
@@ -164,50 +223,10 @@ EXAMPLE PROMPTS: "What metadata is set on /products/shoe-01.jpg?", "Show details
   );
 
   server.registerTool(
-    "sirv_upload_file",
-    {
-      title: "Upload a local file to Sirv",
-      description: `Upload a single local file (from a path on the machine running this server) to a destination path in the Sirv account. Missing parent folders are created automatically. Use for images, videos and other assets. To pull a file from a remote URL instead, use sirv_fetch_url.
-
-USE THIS WHEN:
-- The user wants to upload a file they have locally ("upload ~/Desktop/shoe.jpg to /aw26/raw/shoe.jpg").
-
-DO NOT USE FOR:
-- Importing a file from a public/remote URL (use sirv_fetch_url - it doesn't tunnel bytes through this server).
-- Building a transformation URL of an already-uploaded image (use sirv_build_image_url).
-
-EXAMPLE PROMPTS: "Upload ~/photos/hero.jpg into /aw26/raw/.", "Put /tmp/demo.mp4 in my Sirv /videos folder."`,
-      inputSchema: {
-        local_path: z
-          .string()
-          .min(1)
-          .describe("Path to the file on the local machine, e.g. /Users/me/photo.jpg."),
-        dest_path: filePath.describe(
-          "Destination path on Sirv, starting with '/'. If it ends with '/', the local filename is appended.",
-        ),
-      },
-    },
-    async ({ local_path, dest_path }) => {
-      try {
-        const data = await readFile(local_path);
-        const filename = dest_path.endsWith("/") ? dest_path + basename(local_path) : dest_path;
-        await client.request("/files/upload", {
-          method: "POST",
-          query: { filename },
-          rawBody: data,
-          contentType: guessContentType(filename),
-        });
-        return ok({ success: true, filename, bytes: data.byteLength });
-      } catch (error) {
-        return fail(error);
-      }
-    },
-  );
-
-  server.registerTool(
     "sirv_move_file",
     {
       title: "Move or rename a Sirv file/folder",
+      annotations: DESTRUCTIVE,
       description: `Move or rename a file or folder within the Sirv account. Renaming and moving are the same operation: provide the current path ('from') and the new path ('to'). Works for both files and folders.
 
 USE THIS WHEN:
@@ -236,6 +255,7 @@ EXAMPLE PROMPTS: "Move /tmp/report.pdf into /archive/.", "Rename /aw26/jaket.jpg
     "sirv_copy_file",
     {
       title: "Copy a Sirv file",
+      annotations: DESTRUCTIVE,
       description: `Copy a single file to a new path, keeping the original in place.
 
 USE THIS WHEN: "Duplicate /a/x.jpg to /b/x.jpg", "Make a copy of /hero.jpg as /hero-backup.jpg".
@@ -261,7 +281,8 @@ EXAMPLE PROMPTS: "Copy /products/shoe-01.jpg to /products/shoe-01-backup.jpg."`,
     "sirv_delete_file",
     {
       title: "Delete a Sirv file",
-      description: `Permanently delete a single file (or an empty folder). DESTRUCTIVE - this cannot be undone. The tool refuses to act unless confirm=true, so always describe what will be deleted, get the user's explicit approval, then call again with confirm=true. For deleting a folder and all its contents, use sirv_delete_folder.
+      annotations: DESTRUCTIVE,
+      description: `Delete a single file (or an empty folder). ${TRASH_NOTE} Do not describe a deletion as permanent or irreversible. It still removes the file from the live account, so the tool refuses to act unless confirm=true: describe what will be deleted and on which account, get the user's explicit approval, then call again with confirm=true. For deleting a folder and all its contents, use sirv_delete_folder.
 
 USE THIS WHEN: the user clearly wants one specific file removed and has confirmed.
 DO NOT USE FOR: deleting many files at once, or non-empty folders (use sirv_delete_folder).
@@ -273,10 +294,11 @@ EXAMPLE PROMPTS: "Delete /tmp/old-draft.png" (then confirm).`,
       },
     },
     async ({ filename, confirm: confirmed }) => {
-      if (!confirmed) return fail(REQUIRE_CONFIRM);
+      const account = await client.getAccountAlias();
+      if (!confirmed) return fail(confirmationRequired(`the file ${filename}`, account));
       try {
         await client.request("/files/delete", { method: "POST", query: { filename } });
-        return ok({ success: true, deleted: filename });
+        return ok({ success: true, account, deleted: filename, recovery: TRASH_NOTE });
       } catch (error) {
         return fail(error);
       }
@@ -287,6 +309,7 @@ EXAMPLE PROMPTS: "Delete /tmp/old-draft.png" (then confirm).`,
     "sirv_set_file_meta",
     {
       title: "Set Sirv file metadata",
+      annotations: DESTRUCTIVE,
       description: `Set or update metadata on a file in a single call: tags (keywords), title, description (also used as image alt text), and product fields (id, name, brand, categories). Only the fields you pass are changed. Tags passed here REPLACE the existing tag set for the file.
 
 USE THIS WHEN:
@@ -342,6 +365,7 @@ EXAMPLE PROMPTS: "Add tags 'autumn' and 'menswear' to /aw26/jacket.jpg.", "Set a
     "sirv_zip_files",
     {
       title: "Zip Sirv files into a downloadable archive",
+      annotations: ADDITIVE,
       description: `Create a ZIP archive from a list of files and/or folders in the account and get a download URL. Runs as an async job; this tool starts it and polls briefly for the result.
 
 USE THIS WHEN: "Zip up everything in /aw26/final and give me a download link", "Bundle these three images into a zip".
@@ -378,7 +402,7 @@ EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip th
         }
         return ok({ status: "processing", jobId: id, note: "Still zipping after 30s." });
       } catch (error) {
-        return fail(error);
+        return fail(await explainZipFailure(client, filenames, error));
       }
     },
   );
@@ -387,32 +411,156 @@ EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip th
     "sirv_get_signed_url",
     {
       title: "Get a JWT-protected (signed) Sirv URL",
-      description: `Generate a time-limited, signed URL token for a file in a JWT-protected folder. Use to grant temporary access to a private file. Requires JWT folder protection to already be enabled on the account and the matching JWT secret key.
+      annotations: READ_ONLY,
+      description: `Create a time-limited signed link to a file in a JWT-protected folder, to give someone temporary access to a private file.
+
+JWT protection is a paid-plan Sirv feature that is switched on PER FOLDER (in the Sirv app's domain settings), and each protected folder has its own secret key. This tool signs with the JWT secret saved with this connection - it takes no key, and you must NEVER ask the user to paste a JWT secret into the chat. If no secret is saved, the tool says how to add one.
 
 USE THIS WHEN: "Give me a signed link to /private/contract.pdf that expires in 1 hour."
-DO NOT USE FOR: public files (use sirv_build_image_url), or enabling JWT protection (done in the dashboard).
+DO NOT USE FOR: public files (use sirv_build_image_url), or turning JWT protection on for a folder (done in the Sirv app). A signed link only matters for files inside a protected folder; for any other file the plain URL already works.
 
 EXAMPLE PROMPTS: "Create a 3600-second signed URL for /private/report.pdf."`,
       inputSchema: {
         filename: filePath,
-        key: z.string().min(1).describe("The JWT secret key configured for the protected folder."),
-        expires_in: z.number().int().positive().describe("Token lifetime in seconds."),
+        expires_in: z.number().int().positive().describe("How long the link works, in seconds."),
         alias: z
           .string()
           .optional()
           .describe("Account alias, if the account has multiple aliases."),
       },
     },
-    async ({ filename, key, expires_in, alias }) => {
+    async ({ filename, expires_in, alias }) => {
+      if (!config.jwtSecret) return fail(JWT_SECRET_MISSING);
       try {
-        const result = await client.request("/files/jwt", {
+        const result = await client.request<{ url?: string }>("/files/jwt", {
           method: "POST",
-          body: { filename, key, expiresIn: expires_in, ...(alias ? { alias } : {}) },
+          body: {
+            filename,
+            key: config.jwtSecret,
+            expiresIn: expires_in,
+            ...(alias ? { alias } : {}),
+          },
         });
-        return ok({ filename, token: result });
+        return ok({
+          filename,
+          // Sirv returns the path unencoded; a space in it would break the link.
+          url: result?.url ? encodeURI(result.url) : undefined,
+          expires_in,
+          note: "The link works only while the file's folder has JWT protection with the same secret that is saved with this connection.",
+        });
       } catch (error) {
         return fail(error);
       }
     },
   );
 }
+
+function registerUploadTool(server: McpServer, client: SirvClient): void {
+  server.registerTool(
+    "sirv_upload_file",
+    {
+      title: "Upload a local file to Sirv",
+      annotations: DESTRUCTIVE,
+      description: `Upload a single local file (from a path on the machine running this server) to a destination path in the Sirv account. Missing parent folders are created automatically. Use for images, videos and other assets. To pull a file from a remote URL instead, use sirv_fetch_url.
+
+USE THIS WHEN:
+- The user wants to upload a file they have locally ("upload ~/Desktop/shoe.jpg to /aw26/raw/shoe.jpg").
+
+DO NOT USE FOR:
+- Importing a file from a public/remote URL (use sirv_fetch_url - it doesn't tunnel bytes through this server).
+- Building a transformation URL of an already-uploaded image (use sirv_build_image_url).
+
+EXAMPLE PROMPTS: "Upload ~/photos/hero.jpg into /aw26/raw/.", "Put /tmp/demo.mp4 in my Sirv /videos folder."`,
+      inputSchema: {
+        local_path: z
+          .string()
+          .min(1)
+          .describe("Path to the file on the local machine, e.g. /Users/me/photo.jpg."),
+        dest_path: filePath.describe(
+          "Destination path on Sirv, starting with '/'. If it ends with '/', the local filename is appended.",
+        ),
+      },
+    },
+    async ({ local_path, dest_path }) => {
+      let data: Buffer;
+      try {
+        data = await readFile(local_path);
+      } catch (error) {
+        return fail(unreadableLocalFile(local_path, error));
+      }
+      try {
+        const filename = dest_path.endsWith("/") ? dest_path + basename(local_path) : dest_path;
+        await client.request("/files/upload", {
+          method: "POST",
+          query: { filename },
+          rawBody: data,
+          contentType: guessContentType(filename),
+          // Local (stdio) only, so no hosted time budget applies; size dominates.
+          timeoutMs: 120_000,
+        });
+        return ok({ success: true, filename, bytes: data.byteLength });
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+}
+
+/** A local path that could not be read, said in terms of what the user can fix. */
+function unreadableLocalFile(localPath: string, error: unknown) {
+  const reason = (error as NodeJS.ErrnoException)?.code;
+  if (reason === "ENOENT") {
+    return {
+      code: "LOCAL_FILE_NOT_FOUND",
+      message: `There is no file at ${localPath} on the computer running this server. Nothing was uploaded.`,
+      hint: "Use the full absolute path of an existing file (e.g. /Users/me/Desktop/photo.jpg). A file attached to the chat is not on this computer's disk.",
+    };
+  }
+  return {
+    code: "LOCAL_FILE_UNREADABLE",
+    message: `Could not read ${localPath}${reason ? ` (${reason})` : ""}. Nothing was uploaded.`,
+    hint:
+      reason === "EISDIR"
+        ? "That path is a folder. Upload files one at a time."
+        : "Check that the path is a file this program has permission to read.",
+  };
+}
+
+// Enough to diagnose a typical request without spending the stat quota on a
+// very long list.
+const ZIP_DIAGNOSE_MAX = 25;
+
+/**
+ * Sirv accepts a zip request naming a file that does not exist, then fails the
+ * job with only "Supplied data is not valid". Work out which paths are missing
+ * so the user is told what to fix.
+ */
+async function explainZipFailure(client: SirvClient, filenames: string[], error: unknown) {
+  if (!(error instanceof SirvApiError) || error.status !== 400) return error;
+  const checked = filenames.slice(0, ZIP_DIAGNOSE_MAX);
+  const missing: string[] = [];
+  await Promise.all(
+    checked.map(async (filename) => {
+      try {
+        await client.request("/files/stat", { query: { filename } });
+      } catch (statError) {
+        if (statError instanceof SirvApiError && statError.status === 404) missing.push(filename);
+      }
+    }),
+  );
+  if (missing.length === 0) return error;
+  return new SirvApiError(400, {
+    code: "ZIP_SOURCE_NOT_FOUND",
+    message: `No archive was created: ${missing.length === 1 ? "this path does" : "these paths do"} not exist on the account: ${missing.sort().join(", ")}.`,
+    hint: "Check the paths with sirv_list_folder or sirv_search_files (they are case-sensitive), then try again with only existing files and folders.",
+  });
+}
+
+// A secret pasted into a chat stays in the chat history, so the tool has no
+// parameter for it; this is the only way the user learns where it goes instead.
+const JWT_SECRET_MISSING = {
+  code: "JWT_SECRET_NOT_CONFIGURED",
+  message:
+    "No JWT secret is saved with this Sirv connection, so a signed link cannot be created. Nothing was changed.",
+  hint: "Do NOT ask the user to paste the secret into the chat. Tell them to add it to the connection instead: on the hosted connector, disconnect and reconnect Sirv and fill in the optional 'JWT secret' field; in the desktop extension, enter it in the extension's settings; on a manual install, set the SIRV_JWT_SECRET environment variable. The secret is the key of the JWT-protected folder, shown where JWT protection is set up for that folder in the Sirv app (a paid-plan feature).",
+};

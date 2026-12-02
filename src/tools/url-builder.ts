@@ -2,9 +2,10 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { filePath } from "../schemas.js";
-import { buildImageUrl, imageParams, resolveCdnBase } from "../url.js";
-import { fail, ok } from "./result.js";
+import { READ_ONLY, filePath } from "../schemas.js";
+import { widgetMeta } from "../ui/index.js";
+import { buildImageUrl, encodePath, imageParams, resolveCdnBase } from "../url.js";
+import { fail, ok, okUi } from "./result.js";
 
 const PARAM_DOCS: Record<string, string> = {
   w: "width (px)",
@@ -48,7 +49,9 @@ export function registerUrlBuilderTools(
   server.registerTool(
     "sirv_build_image_url",
     {
+      _meta: widgetMeta("imagePreview"),
       title: "Build a Sirv image transformation URL",
+      annotations: READ_ONLY,
       description: `Build a Sirv CDN URL for an existing image with on-the-fly transformations (resize, crop, format, quality, colour tone, brightness/contrast/saturation/hue, blur, sharpen, rotate, flip, watermark). The URL is computed LOCALLY - no API call and no credentials needed. Sirv applies the transformations when a browser or CDN edge requests the URL; the original file is never modified. Params follow Sirv dynamic imaging: https://sirv.com/help/articles/dynamic-imaging/
 
 USE THIS WHEN:
@@ -57,7 +60,7 @@ USE THIS WHEN:
 - They want to compare formats/sizes (call multiple times and present the URLs side by side).
 
 DO NOT USE FOR:
-- Uploading a new image (use sirv_upload_file first).
+- Uploading a new image (this only builds URLs for files already in the account).
 - Permanently changing the source (transformations are URL-based and cached at the CDN).
 
 PARAMETER NOTES:
@@ -244,7 +247,22 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
       }
 
       const url = buildImageUrl(base, args.file_path, args);
-      return ok({ url, summary: summarize(args), query: Object.fromEntries(imageParams(args)) });
+      const query = Object.fromEntries(imageParams(args));
+      const summary = summarize(args);
+      return okUi(
+        { url, summary, query },
+        {
+          kind: "imagePreview",
+          url,
+          summary,
+          query,
+          filePath: args.file_path,
+          // The widget rebuilds the query string as the user moves the sliders,
+          // so it needs the path without one.
+          origin: `${base}${encodePath(args.file_path)}`,
+          cdnBase: base,
+        },
+      );
     },
   );
 
@@ -252,6 +270,7 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
     "sirv_explain_url",
     {
       title: "Explain a Sirv image URL",
+      annotations: READ_ONLY,
       description: `Parse a Sirv CDN URL and explain, in human-readable terms, what transformations its query parameters apply. The reverse of sirv_build_image_url. Purely local - no API call.
 
 USE THIS WHEN: "What does this URL do: https://demo.sirv.com/x.jpg?w=400&h=400&q=70&format=webp"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildImageUrl, cdnBase, encodePath, imageParams } from "../src/url.js";
+import { buildImageUrl, cdnBase, encodePath, imageParams, normalizeCdnBase } from "../src/url.js";
 
 describe("cdnBase", () => {
   it("builds the default sirv.com domain from an alias", () => {
@@ -88,5 +88,27 @@ describe("buildImageUrl", () => {
     expect(buildImageUrl("https://demo.sirv.com", "/x.jpg", {})).toBe(
       "https://demo.sirv.com/x.jpg",
     );
+  });
+});
+
+describe("CDN base normalization", () => {
+  it("accepts a bare account alias", () => {
+    expect(normalizeCdnBase("igor")).toBe("https://igor.sirv.com");
+  });
+
+  it("adds the missing scheme that GET /account omits", () => {
+    // cdnURL comes back as "igor.sirv.com" - without this the URL builders
+    // emitted relative-looking, unusable links.
+    expect(normalizeCdnBase("igor.sirv.com")).toBe("https://igor.sirv.com");
+    expect(normalizeCdnBase("//igor.sirv.com")).toBe("https://igor.sirv.com");
+  });
+
+  it("leaves an absolute URL alone, minus trailing slashes", () => {
+    expect(normalizeCdnBase("https://cdn.example.com/")).toBe("https://cdn.example.com");
+    expect(normalizeCdnBase("http://localhost:8080")).toBe("http://localhost:8080");
+  });
+
+  it("treats blank input as absent", () => {
+    for (const v of [undefined, "", "   "]) expect(normalizeCdnBase(v)).toBeUndefined();
   });
 });

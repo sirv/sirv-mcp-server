@@ -14,13 +14,14 @@ plain language.
 ## Requirements
 
 - Node.js >= 18 (the project targets >= 20; 18 works locally)
-- A Sirv account with an API client (Sirv dashboard -> **Settings -> API**),
+- A Sirv account with an API client (Sirv app -> **Settings -> API access**),
   which gives you a **Client ID** and **Client Secret**.
 
 ## Create Sirv API credentials
 
-1. Log in to [my.sirv.com](https://my.sirv.com).
-2. Go to **Settings -> API**.
+1. Log in to the Sirv app.
+2. Go to [**Settings -> API access**](https://app.sirv.com/settings/api)
+   (in the classic app at my.sirv.com it is **Settings -> API**).
 3. Click **Create API client**, give it a name, and grant the scopes you need.
 4. Copy the **Client ID** and **Client Secret** - the secret is shown once.
 
@@ -85,28 +86,77 @@ See [`examples/http-client.md`](examples/http-client.md). Run with
 `SIRV_MCP_TRANSPORT=http PORT=3000 node dist/index.js`; pass credentials per
 request via `x-sirv-client-id` / `x-sirv-client-secret` headers.
 
+### ChatGPT / Claude web (OAuth) - hosted
+
+ChatGPT and Claude on web and mobile cannot run a local process and do not send
+custom headers - they need a public HTTPS endpoint speaking OAuth 2.1. One is
+deployed:
+
+```
+https://tools.sirv.com/sirv-mcp/mcp
+```
+
+Add it as a custom MCP connector; the client discovers the OAuth endpoints and
+shows a connect screen asking for your Sirv Client ID and Secret. Nothing else
+to configure.
+
+To run your own, see [`docs/oauth.md`](docs/oauth.md):
+
+```bash
+SIRV_MCP_TRANSPORT=http \
+SIRV_MCP_AUTH_MODE=oauth \
+SIRV_MCP_PUBLIC_URL=https://your-host.example.com/sirv-mcp \
+SIRV_MCP_TOKEN_SECRET="$(openssl rand -hex 32)" \
+node dist/index.js
+```
+
+Redeploy the hosted instance with [`scripts/deploy.sh`](scripts/deploy.sh).
+
+## Inline UI (Apps SDK / MCP Apps)
+
+Four tools ship a self-contained UI component that renders inline in hosts which
+support it (ChatGPT and other MCP Apps clients):
+
+| Tool                                       | Component                                                    |
+| ------------------------------------------ | ------------------------------------------------------------ |
+| `sirv_search_files`, `sirv_list_folder`     | Thumbnail gallery; click an asset to drill in                 |
+| `sirv_build_image_url`                      | Live preview with width/quality/format/effect controls        |
+| `sirv_get_spin_embed_code`                  | Interactive 360 viewer, falling back to the embed snippet     |
+| `sirv_get_usage`                            | Storage donut and data-transfer chart                         |
+
+Components are plain inline HTML with no external scripts or fonts, served as
+`ui://sirv/*.html` resources. Hosts without UI support just show the text
+result, so nothing depends on them. Set `SIRV_MCP_WIDGETS=off` to disable.
+
 ## Environment variables
 
-| Variable              | Required | Description                                           |
-| --------------------- | -------- | ----------------------------------------------------- |
-| `SIRV_CLIENT_ID`      | yes\*    | API client ID                                         |
-| `SIRV_CLIENT_SECRET`  | yes\*    | API client secret                                     |
-| `SIRV_ACCOUNT_ALIAS`  | no       | Override the CDN domain for URL tools (auto-detected) |
-| `SIRV_API_BASE_URL`   | no       | Override API base (default `https://api.sirv.com/v2`) |
-| `SIRV_MCP_TRANSPORT`  | no       | `stdio` (default) or `http`                           |
-| `PORT`                | no       | HTTP transport port (default 3000)                    |
+| Variable                | Required | Description                                             |
+| ----------------------- | -------- | ------------------------------------------------------- |
+| `SIRV_CLIENT_ID`        | yes\*    | API client ID                                           |
+| `SIRV_CLIENT_SECRET`    | yes\*    | API client secret                                       |
+| `SIRV_ACCOUNT_ALIAS`    | no       | Override the CDN domain for URL tools (auto-detected)   |
+| `SIRV_JWT_SECRET`       | no       | Secret of a JWT-protected folder, for `sirv_get_signed_url`. Kept here so it is never pasted into a chat |
+| `SIRV_API_BASE_URL`     | no       | Override API base (default `https://api.sirv.com/v2`)   |
+| `SIRV_MCP_TRANSPORT`    | no       | `stdio` (default) or `http`                             |
+| `PORT`                  | no       | HTTP transport port (default 3000)                      |
+| `SIRV_MCP_AUTH_MODE`    | no       | `none` (default) or `oauth` - see [docs/oauth.md](docs/oauth.md) |
+| `SIRV_MCP_PUBLIC_URL`   | oauth    | Public HTTPS URL; may include a path to mount under it  |
+| `SIRV_MCP_TOKEN_SECRET` | oauth    | >= 32 chars; encrypts stored credentials                |
+| `SIRV_MCP_WIDGETS`      | no       | `off` disables the inline UI components                 |
 
-\* In HTTP mode credentials may instead be supplied per request via headers.
+\* In HTTP mode credentials may instead be supplied per request via headers, or
+carried inside an OAuth access token.
 
 ## Tools
 
 | Tool                       | Description                                                              |
 | -------------------------- | ------------------------------------------------------------------------ |
 | `sirv_get_account_info`    | Account name, CDN URL, file size limit. Doubles as an auth check.        |
+| `sirv_get_profile`         | Identity of the connected account (stable id, alias, CDN host). ChatGPT uses it to label connected accounts. |
 | `sirv_search_files`        | Lucene-style search across the account (filename, tags, dates, size...). |
 | `sirv_list_folder`         | List the immediate contents of one folder (paginated).                   |
 | `sirv_get_file_info`       | Full info + metadata for one file.                                       |
-| `sirv_upload_file`         | Upload a local file to Sirv.                                             |
+| `sirv_upload_file`         | Upload a file from this computer to Sirv. Local installs only: the hosted server cannot read your disk, so it does not offer this tool (use `sirv_fetch_url` or the Sirv app there). |
 | `sirv_move_file`           | Move or rename a file/folder.                                            |
 | `sirv_copy_file`           | Copy a file, keeping the original.                                       |
 | `sirv_delete_file`         | Delete one file (requires `confirm=true`).                               |
@@ -142,9 +192,11 @@ tool-selection benchmark. A few to try:
 
 ## Safety
 
-- Destructive tools (`sirv_delete_file`, `sirv_delete_folder`) refuse to act
+- Delete tools (`sirv_delete_file`, `sirv_delete_folder`) refuse to act
   unless called with `confirm=true`, and their descriptions instruct the
-  assistant to confirm with you first.
+  assistant to confirm with you first, naming the account it would act on.
+- Deleting is recoverable: files move to the account's Trash, where an Owner
+  or Admin can restore them for a limited time (30 days on most plans).
 - Secrets are masked in all log/error output. Logs go to **stderr** only
   (stdout carries the MCP protocol). A CI test asserts no secret leaks.
 
@@ -188,7 +240,9 @@ npm run lint        # biome
 
 ## Links
 
+- Release notes: [`CHANGELOG.md`](CHANGELOG.md)
 - Functionality overview & example prompts: [`docs/overview.md`](docs/overview.md)
+- Hosting with OAuth (ChatGPT / Claude web): [`docs/oauth.md`](docs/oauth.md)
 - Sirv REST API docs: https://sirv.com/help/articles/sirv-rest-api/
 - Sirv dynamic imaging (URL params): https://sirv.com/help/articles/dynamic-imaging/
 - Internal API gotchas: [`docs/api-gotchas.md`](docs/api-gotchas.md)

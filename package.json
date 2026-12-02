@@ -1,6 +1,6 @@
 {
   "name": "@sirv/mcp-server",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "description": "Official Model Context Protocol (MCP) server for Sirv - manage your media library (DAM, image CDN, 360 spin, video, AI Studio) from Claude, Cursor and other MCP clients.",
   "license": "MIT",
   "type": "module",
@@ -26,11 +26,15 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "cors": "^2.8.5",
+    "express": "^5.2.1",
     "zod": "^3.23.8"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
     "@types/node": "^20.14.0",
     "tsup": "^8.3.0",
     "typescript": "^5.5.0",

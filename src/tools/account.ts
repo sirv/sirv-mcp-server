@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import type { SirvClient } from "../client.js";
+import { READ_ONLY } from "../schemas.js";
 import { fail, ok } from "./result.js";
 
-interface AccountInfo {
+export interface AccountInfo {
   alias?: string;
   cdnURL?: string;
   cdnTempURL?: string;
@@ -38,6 +41,7 @@ export function registerAccountTools(server: McpServer, client: SirvClient): voi
     "sirv_get_account_info",
     {
       title: "Get Sirv account info",
+      annotations: READ_ONLY,
       description: DESCRIPTION,
       inputSchema: {},
     },
@@ -50,6 +54,78 @@ export function registerAccountTools(server: McpServer, client: SirvClient): voi
       }
     },
   );
+
+  server.registerTool(
+    "sirv_get_profile",
+    {
+      title: "Identify the connected Sirv account",
+      annotations: READ_ONLY,
+      description: `Return the identity of the Sirv account this connection is authenticated as: a stable id, the account name (alias) and its CDN host. It exists so the host application can label a connected account and tell several connected Sirv accounts apart. Takes no arguments.
+
+USE THIS WHEN: the host or the user needs to know WHICH Sirv account this connection is ("which Sirv account am I connected to?").
+DO NOT USE FOR: account details such as upload limits or creation date (use sirv_get_account_info), or usage figures (use sirv_get_usage).`,
+      inputSchema: z.object({}).strict(),
+      outputSchema: PROFILE_SHAPE,
+      _meta: {
+        // Designates this tool as ChatGPT's source of connected-account
+        // identity. Without one, ChatGPT labels every connection with the
+        // ChatGPT user's own name ("<First name>'s Sirv account"), whichever
+        // Sirv account was actually connected.
+        "openai/profile": true,
+        securitySchemes: [{ type: "oauth2", scopes: [] }],
+      },
+    },
+    async () => {
+      try {
+        const profile = profileOf(await client.request<AccountInfo>("/account"));
+        // A made-up id is worse than none: the host matches accounts on it.
+        if (!profile)
+          return fail({ code: "PROFILE_UNAVAILABLE", message: "Profile identity unavailable." });
+        return {
+          structuredContent: profile,
+          content: [{ type: "text", text: JSON.stringify(profile) }],
+        };
+      } catch (error) {
+        return fail(error);
+      }
+    },
+  );
+}
+
+const PROFILE_SHAPE = {
+  id: z.string().min(1).regex(/\S/).describe("Stable, opaque identifier of the Sirv account."),
+  name: z.string().optional().describe("Sirv account name (alias)."),
+  nickname: z
+    .string()
+    .optional()
+    .describe("A useful label that helps users distinguish connected accounts: the CDN host."),
+};
+
+export interface SirvProfile {
+  id: string;
+  name?: string;
+  nickname?: string;
+}
+
+/**
+ * The connected account as a host-facing profile, or undefined when the account
+ * has nothing stable to identify it by.
+ *
+ * Sirv's API exposes no account id, and the id must survive a rename, so it is
+ * derived from the creation timestamp: fixed for the life of the account,
+ * different for every account, and the same whichever API client is used. The
+ * alias is display data only.
+ */
+export function profileOf(account: AccountInfo | undefined): SirvProfile | undefined {
+  const created = account?.dateCreated?.trim();
+  if (!created) return undefined;
+  const id = `sirv_${createHash("sha256").update(`sirv-account:${created}`).digest("hex").slice(0, 32)}`;
+  const host = account?.cdnURL?.replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  return {
+    id,
+    ...(account?.alias ? { name: account.alias } : {}),
+    ...(host ? { nickname: host } : {}),
+  };
 }
 
 function summarize(a: AccountInfo): string {

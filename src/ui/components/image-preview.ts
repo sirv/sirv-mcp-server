@@ -1,0 +1,134 @@
+import { widgetHtml } from "../shared.js";
+
+/**
+ * Live transformation preview for sirv_build_image_url. The controls rebuild
+ * the CDN URL in the browser and let the image reload - which is exactly how
+ * Sirv dynamic imaging works, so what the user sees is the real output, not a
+ * simulation. Nothing here calls the API.
+ */
+export const IMAGE_PREVIEW_HTML = widgetHtml({
+  title: "Sirv image URL",
+  css: `
+.sv-stage { display:flex; align-items:center; justify-content:center; padding:12px;
+  min-height:180px; background:var(--sv-chip); border:1px solid var(--sv-line);
+  border-radius:var(--sv-radius); overflow:hidden; }
+.sv-stage img { max-width:100%; max-height:340px; display:block; border-radius:4px; }
+.sv-controls { display:grid; gap:10px 16px; margin:12px 0 0;
+  grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.sv-field { min-width:0; }
+.sv-label { display:flex; justify-content:space-between; gap:8px; margin:0 0 4px;
+  font-size:11.5px; font-weight:600; color:var(--sv-muted); }
+.sv-label b { font-weight:600; color:var(--sv-fg); font-variant-numeric:tabular-nums; }
+input[type=range] { width:100%; accent-color:var(--sv-accent); }
+select { width:100%; padding:5px 7px; font:inherit; font-size:12.5px; color:var(--sv-fg);
+  background:var(--sv-card); border:1px solid var(--sv-line); border-radius:7px; }
+.sv-toggles { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:2px; }
+.sv-toggle { display:flex; align-items:center; gap:5px; font-size:12.5px; }
+.sv-urlbar { display:flex; gap:8px; align-items:center; margin:12px 0 0; }
+.sv-url { flex:1; min-width:0; padding:7px 9px; background:var(--sv-chip);
+  border:1px solid var(--sv-line); border-radius:8px; overflow-x:auto;
+  white-space:nowrap; }
+`,
+  body: '<div id="sv-out"></div>',
+  js: `
+var SV_FORMATS = ["", "optimal", "webp", "jpg", "png", "original"];
+
+function svBuildUrl(data, overrides) {
+  var params = new URLSearchParams();
+  var base = data.query || {};
+  Object.keys(base).forEach(function (k) { params.set(k, String(base[k])); });
+
+  if (overrides.w) params.set("w", String(overrides.w)); else params.delete("w");
+  if (overrides.q) params.set("q", String(overrides.q)); else params.delete("q");
+  if (overrides.format) params.set("format", overrides.format); else params.delete("format");
+  if (overrides.grayscale) params.set("grayscale", "true"); else params.delete("grayscale");
+  if (overrides.blur) params.set("blur", String(overrides.blur)); else params.delete("blur");
+
+  var qs = params.toString();
+  return data.origin + (qs ? "?" + qs : "");
+}
+
+function svRenderPreview(data) {
+  var root = document.getElementById("sv-out");
+  if (!data || !data.url) {
+    root.innerHTML = '<div class="sv-empty">No image URL to preview.</div>';
+    return;
+  }
+
+  var saved = svState().controls || {};
+  var q0 = data.query || {};
+  var state = {
+    w: Number(saved.w != null ? saved.w : q0.w || 0) || 0,
+    q: Number(saved.q != null ? saved.q : q0.q || 0) || 0,
+    format: saved.format != null ? saved.format : (q0.format || ""),
+    grayscale: saved.grayscale != null ? saved.grayscale : q0.grayscale === "true",
+    blur: Number(saved.blur != null ? saved.blur : q0.blur || 0) || 0
+  };
+
+  root.innerHTML =
+    '<div class="sv-head"><h2 class="sv-title sv-mono">' + svEsc(data.filePath || "") + "</h2>" +
+      '<span class="sv-chip">' + svEsc(data.summary || "original") + "</span></div>" +
+    '<div class="sv-stage"><img id="sv-img" alt="Preview"></div>' +
+    '<div class="sv-controls">' +
+      svField("w", "Width", "range", state.w, 'min="0" max="3000" step="50"', state.w ? state.w + " px" : "auto") +
+      svField("q", "Quality", "range", state.q, 'min="0" max="100" step="5"', state.q ? String(state.q) : "auto") +
+      svField("blur", "Blur", "range", state.blur, 'min="0" max="100" step="5"', state.blur ? String(state.blur) : "off") +
+      '<div class="sv-field"><div class="sv-label"><span>Format</span></div>' +
+        '<select id="sv-format">' + SV_FORMATS.map(function (f) {
+          return '<option value="' + f + '"' + (f === state.format ? " selected" : "") + ">" +
+            (f || "auto (AVIF/WebP)") + "</option>";
+        }).join("") + "</select></div>" +
+      '<div class="sv-field"><div class="sv-label"><span>Effects</span></div>' +
+        '<div class="sv-toggles"><label class="sv-toggle"><input type="checkbox" id="sv-gray"' +
+        (state.grayscale ? " checked" : "") + "> Grayscale</label></div></div>" +
+    "</div>" +
+    '<div class="sv-urlbar"><code class="sv-url sv-mono" id="sv-urltext"></code>' +
+      '<button class="sv-btn sv-btn--primary" id="sv-copy" type="button">Copy</button></div>';
+
+  var img = document.getElementById("sv-img");
+  var urlText = document.getElementById("sv-urltext");
+
+  function apply() {
+    var url = svBuildUrl(data, state);
+    img.src = url;
+    urlText.textContent = url;
+    svSetState({ controls: state, url: url });
+  }
+
+  ["w", "q", "blur"].forEach(function (key) {
+    var el = document.getElementById("sv-" + key);
+    el.addEventListener("input", function () {
+      state[key] = Number(el.value);
+      var out = document.getElementById("sv-val-" + key);
+      out.textContent = state[key]
+        ? (key === "w" ? state[key] + " px" : String(state[key]))
+        : (key === "blur" ? "off" : "auto");
+      apply();
+    });
+  });
+  document.getElementById("sv-format").addEventListener("change", function (e) {
+    state.format = e.target.value; apply();
+  });
+  document.getElementById("sv-gray").addEventListener("change", function (e) {
+    state.grayscale = e.target.checked; apply();
+  });
+  document.getElementById("sv-copy").addEventListener("click", function () {
+    var url = svBuildUrl(data, state);
+    if (navigator.clipboard) navigator.clipboard.writeText(url);
+    var btn = document.getElementById("sv-copy");
+    btn.textContent = "Copied";
+    setTimeout(function () { btn.textContent = "Copy"; }, 1400);
+  });
+
+  apply();
+}
+
+function svField(id, label, type, value, attrs, display) {
+  return '<div class="sv-field"><div class="sv-label"><span>' + label +
+    '</span><b id="sv-val-' + id + '">' + svEsc(display) + "</b></div>" +
+    '<input id="sv-' + id + '" type="' + type + '" value="' + svEsc(value) + '" ' + attrs + "></div>";
+}
+
+svBoot(svRenderPreview);
+`,
+});

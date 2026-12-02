@@ -1,7 +1,15 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { SirvClient } from "../client.js";
-import { REQUIRE_CONFIRM, confirm, dirPath } from "../schemas.js";
+import { SirvApiError, type SirvClient } from "../client.js";
+import {
+  ADDITIVE,
+  DESTRUCTIVE,
+  TRASH_NOTE,
+  confirm,
+  confirmationRequired,
+  dirPath,
+} from "../schemas.js";
 import { fail, ok } from "./result.js";
 
 export function registerFolderTools(server: McpServer, client: SirvClient): void {
@@ -9,6 +17,7 @@ export function registerFolderTools(server: McpServer, client: SirvClient): void
     "sirv_create_folder",
     {
       title: "Create a Sirv folder",
+      annotations: ADDITIVE,
       description: `Create a new empty folder at the given path. Parent folders are created as needed.
 
 USE THIS WHEN: "Create a folder /campaigns/black-friday-2026."
@@ -31,7 +40,10 @@ EXAMPLE PROMPTS: "Make a folder called /campaigns/black-friday-2026.", "Create /
     "sirv_delete_folder",
     {
       title: "Delete a Sirv folder (and contents)",
-      description: `Delete a folder and everything inside it. DESTRUCTIVE and irreversible - this runs an async batch delete of all files and sub-folders under the path. The tool refuses to act unless confirm=true; always state exactly which folder will be wiped, get explicit user approval, then call again with confirm=true. To remove a single file, use sirv_delete_file.
+      annotations: DESTRUCTIVE,
+      description: `Delete a folder and everything inside it. ${TRASH_NOTE} Do not describe a deletion as permanent or irreversible. It still removes the whole folder from the live account, so the tool refuses to act unless confirm=true: call it first WITHOUT confirm to learn which Sirv account it would act on, tell the user exactly which folder on which account will be deleted, get explicit approval, then call again with confirm=true. To remove a single file, use sirv_delete_file.
+
+The result is the real outcome, not an acknowledgement: it says whether the folder is verified gone, how many files and folders were removed, or that deletion is still in progress or was refused. Report it to the user as given - never say a folder was deleted unless the result has success=true.
 
 USE THIS WHEN: the user wants a whole folder removed and has confirmed.
 DO NOT USE FOR: deleting one file (use sirv_delete_file).
@@ -43,19 +55,14 @@ EXAMPLE PROMPTS: "Delete the folder /tmp/old-tests." (then confirm).`,
       },
     },
     async ({ dirname, confirm: confirmed }) => {
-      if (!confirmed) return fail(REQUIRE_CONFIRM);
+      const account = await client.getAccountAlias();
+      if (!confirmed) {
+        return fail(
+          confirmationRequired(`the folder ${dirname} and everything inside it`, account),
+        );
+      }
       try {
-        // Batch delete handles non-empty folders; returns a job id to poll.
-        const job = await client.request<{ id?: string }>("/files/batch/delete", {
-          method: "POST",
-          body: { filenames: [dirname] },
-        });
-        return ok({
-          success: true,
-          deleting: dirname,
-          jobId: job?.id,
-          note: "Batch delete runs asynchronously. Poll GET /files/batch/delete?id=<jobId> for progress (not yet exposed as a tool).",
-        });
+        return ok(await deleteFolder(client, dirname, account));
       } catch (error) {
         return fail(error);
       }
@@ -66,6 +73,7 @@ EXAMPLE PROMPTS: "Delete the folder /tmp/old-tests." (then confirm).`,
     "sirv_folder_options",
     {
       title: "Get or set Sirv folder options",
+      annotations: ADDITIVE,
       description: `Read a folder's options, or change them. Options: spin scanning (auto-detect 360 spins from numbered frames), spin naming after the folder, and public directory listing. Call with only 'dirname' to read; include any of the boolean fields to update them (and read back the result).
 
 USE THIS WHEN: "Enable 360 spin scanning on /products/sku-1234", "Is public listing on for /aw26?", "Stop naming spins after the folder in /spins".
@@ -103,4 +111,124 @@ EXAMPLE PROMPTS: "Turn on spin scanning for /products/raw.", "Show the folder op
       }
     },
   );
+}
+
+// A batch delete job is polled this many times, this far apart. Together with
+// the calls around it that stays inside the ~30s we assume a hosted client
+// allows a tool (unmeasured; see DEFAULT_TIMEOUT_MS in client.ts).
+const DELETE_POLLS = 8;
+const DELETE_POLL_MS = 2000;
+
+interface BatchDeleteJob {
+  progress?: number;
+  result?: { skipped?: string[]; notfound?: number; deleted?: { files?: number; dirs?: number } };
+}
+
+/**
+ * Delete a folder and report what actually happened.
+ *
+ * Sirv has two delete endpoints and neither is enough alone. /files/delete is
+ * immediate but only takes a file or an EMPTY folder. /files/batch/delete takes
+ * a tree but is an async job, and some plans do not include it at all (its
+ * hourly limit is 0, so every call is a 429). Starting the job and returning
+ * told users a folder was deleted when nothing had happened.
+ */
+async function deleteFolder(client: SirvClient, dirname: string, account: string | undefined) {
+  const where = account ? ` on the Sirv account "${account}"` : "";
+  const exists = async () => {
+    try {
+      return await client.request<{ isDirectory?: boolean }>("/files/stat", {
+        query: { filename: dirname },
+      });
+    } catch (error) {
+      if (error instanceof SirvApiError && error.status === 404) return undefined;
+      throw error;
+    }
+  };
+  const isEmpty = async () => {
+    const listing = await client.request<{ contents?: unknown[] }>("/files/readdir", {
+      query: { dirname },
+    });
+    return (listing?.contents?.length ?? 0) === 0;
+  };
+  const removeEmpty = () =>
+    client.request("/files/delete", { method: "POST", query: { filename: dirname } });
+
+  const found = await exists();
+  if (!found) {
+    throw new SirvApiError(404, {
+      code: "FOLDER_NOT_FOUND",
+      message: `There is no folder ${dirname}${where}. Nothing was deleted.`,
+      hint: "Check the path with sirv_list_folder, and that this is the account the user means.",
+    });
+  }
+  if (!found.isDirectory) {
+    throw new SirvApiError(400, {
+      code: "NOT_A_FOLDER",
+      message: `${dirname} is a file, not a folder. Nothing was deleted.`,
+      hint: "Use sirv_delete_file for a single file.",
+    });
+  }
+
+  if (await isEmpty()) {
+    await removeEmpty();
+    const verifiedGone = !(await exists());
+    return { success: verifiedGone, account, deleted: dirname, filesDeleted: 0, verifiedGone };
+  }
+
+  let job: { id?: string };
+  try {
+    job = await client.request<{ id?: string }>("/files/batch/delete", {
+      method: "POST",
+      body: { filenames: [dirname] },
+    });
+  } catch (error) {
+    if (error instanceof SirvApiError && error.status === 429) {
+      throw new SirvApiError(429, {
+        code: "BATCH_DELETE_UNAVAILABLE",
+        message: `Nothing was deleted. Sirv refused to delete the non-empty folder ${dirname}${where}: ${error.payload.message}`,
+        hint: "Deleting a folder that has contents needs Sirv's batch delete, which is rate limited per hour and not included in every plan (a limit of 0 means not included). Do not retry now. The files can be deleted one at a time with sirv_delete_file, after which this tool can remove the empty folder.",
+      });
+    }
+    throw error;
+  }
+
+  let status: BatchDeleteJob = {};
+  for (let poll = 0; poll < DELETE_POLLS; poll++) {
+    status = await client.request<BatchDeleteJob>("/files/batch/delete", {
+      query: { id: job.id },
+    });
+    if ((status.progress ?? 0) >= 100) break;
+    await sleep(DELETE_POLL_MS);
+  }
+
+  const outcome = {
+    account,
+    filesDeleted: status.result?.deleted?.files,
+    foldersDeleted: status.result?.deleted?.dirs,
+    skipped: status.result?.skipped?.length ? status.result.skipped : undefined,
+  };
+  if ((status.progress ?? 0) < 100) {
+    return {
+      success: false,
+      status: "in_progress",
+      ...outcome,
+      progress: status.progress ?? 0,
+      note: `Sirv is still deleting ${dirname}${where}. It is NOT confirmed deleted yet. Check again shortly with sirv_list_folder before telling the user it is gone.`,
+    };
+  }
+
+  // The job empties the tree; make sure the folder itself went with it.
+  if ((await exists()) && (await isEmpty())) await removeEmpty();
+  const verifiedGone = !(await exists());
+  return {
+    success: verifiedGone,
+    ...outcome,
+    deleted: verifiedGone ? dirname : undefined,
+    verifiedGone,
+    recovery: verifiedGone ? TRASH_NOTE : undefined,
+    note: verifiedGone
+      ? undefined
+      : `The delete job finished but ${dirname} still exists${where}. Some items were not removed; see 'skipped'.`,
+  };
 }

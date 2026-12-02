@@ -1,5 +1,15 @@
 import type { SirvConfig } from "./config.js";
+import {
+  SirvApiError,
+  credentialsRejected,
+  describeHttpError,
+  isTimeout,
+  networkError,
+  timeoutError,
+} from "./errors.js";
 import { logger, registerSecret } from "./logger.js";
+
+const TOKEN_TIMEOUT_MS = 10_000;
 
 interface TokenResponse {
   token: string;
@@ -38,26 +48,37 @@ export class TokenManager {
   }
 
   private async fetchToken(): Promise<string> {
-    const res = await fetch(`${this.config.baseUrl}/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        clientId: this.config.clientId,
-        clientSecret: this.config.clientSecret,
-      }),
-    });
-
-    if (!res.ok) {
-      const detail = await safeText(res);
-      throw new Error(
-        `Failed to obtain Sirv token (HTTP ${res.status}). ` +
-          `Check SIRV_CLIENT_ID/SIRV_CLIENT_SECRET. ${detail}`,
-      );
+    let res: Response;
+    try {
+      res = await fetch(`${this.config.baseUrl}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: this.config.clientId,
+          clientSecret: this.config.clientSecret,
+        }),
+        signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw isTimeout(error)
+        ? timeoutError("issuing an access token", TOKEN_TIMEOUT_MS)
+        : networkError(error);
     }
 
-    const data = (await res.json()) as TokenResponse;
-    if (!data.token || typeof data.expiresIn !== "number") {
-      throw new Error("Unexpected /token response shape from Sirv.");
+    // A wrong key is the user's to fix, so it must not surface as an internal
+    // error: it gets its own code and says where the credentials live.
+    if (res.status === 401 || res.status === 403) throw credentialsRejected(res.status);
+    if (!res.ok) {
+      throw new SirvApiError(res.status, describeHttpError(res.status, await safeText(res)));
+    }
+
+    const data = (await res.json().catch(() => undefined)) as TokenResponse | undefined;
+    if (!data?.token || typeof data.expiresIn !== "number") {
+      throw new SirvApiError(502, {
+        code: "BAD_TOKEN_RESPONSE",
+        message: "Sirv answered the sign-in request with something that is not an access token.",
+        hint: "This is a problem on the Sirv side. Retry shortly.",
+      });
     }
 
     registerSecret(data.token);

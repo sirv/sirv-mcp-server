@@ -1,23 +1,15 @@
 import { TokenManager } from "./auth.js";
 import type { SirvConfig } from "./config.js";
+import {
+  SirvApiError,
+  describeHttpError,
+  isTimeout,
+  networkError,
+  timeoutError,
+} from "./errors.js";
 import { logger } from "./logger.js";
 
-export interface SirvError {
-  code: string;
-  message: string;
-  hint?: string;
-}
-
-/** Thrown for any non-2xx Sirv response; carries an LLM-actionable shape. */
-export class SirvApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly payload: SirvError,
-  ) {
-    super(payload.message);
-    this.name = "SirvApiError";
-  }
-}
+export { SirvApiError, type SirvError } from "./errors.js";
 
 interface RequestOptions {
   method?: "GET" | "POST" | "DELETE";
@@ -28,7 +20,20 @@ interface RequestOptions {
   rawBody?: Uint8Array | Buffer | string;
   /** Content-Type for rawBody. Defaults to application/octet-stream. */
   contentType?: string;
+  /** Abort the call after this many ms. Defaults to DEFAULT_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
+
+// Hosted clients (ChatGPT, Claude web) stop waiting for a tool call at some
+// point; how long is NOT measured - budgets here assume about 30s. Without a
+// cap, one slow Sirv endpoint holds the call open until the host gives up and
+// the user sees only a generic timeout, never our error or any partial result.
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
+// Converting or exporting a spin is done before Sirv answers, and a large one
+// takes well over the default. Cutting those off would report failure for work
+// that then completes on Sirv anyway.
+export const CONVERSION_TIMEOUT_MS = 60_000;
 
 /**
  * Thin typed wrapper over the Sirv REST API. Handles token injection, a single
@@ -38,7 +43,7 @@ interface RequestOptions {
  */
 export class SirvClient {
   private readonly tokens: TokenManager;
-  private cdnUrlPromise?: Promise<string | undefined>;
+  private accountPromise?: Promise<{ alias?: string; cdnURL?: string } | undefined>;
 
   constructor(private readonly config: SirvConfig) {
     this.tokens = new TokenManager(config);
@@ -54,12 +59,25 @@ export class SirvClient {
    * Returns undefined if the call fails (caller falls back to env/override).
    */
   async getCdnUrl(): Promise<string | undefined> {
-    if (!this.cdnUrlPromise) {
-      this.cdnUrlPromise = this.request<{ cdnURL?: string }>("/account")
-        .then((a) => a?.cdnURL?.replace(/\/+$/, ""))
-        .catch(() => undefined);
+    return (await this.account())?.cdnURL?.replace(/\/+$/, "");
+  }
+
+  /**
+   * The account these credentials belong to (e.g. "demo"), or undefined if it
+   * cannot be read. Destructive tools name it, because a user with several
+   * Sirv accounts cannot otherwise tell which one a connector is acting on.
+   */
+  async getAccountAlias(): Promise<string | undefined> {
+    return (await this.account())?.alias;
+  }
+
+  private account() {
+    if (!this.accountPromise) {
+      this.accountPromise = this.request<{ alias?: string; cdnURL?: string }>("/account").catch(
+        () => undefined,
+      );
     }
-    return this.cdnUrlPromise;
+    return this.accountPromise;
   }
 
   private async send<T>(
@@ -75,16 +93,28 @@ export class SirvClient {
 
     const token = await this.tokens.getToken();
     const isRaw = opts.rawBody !== undefined;
-    const res = await fetch(url, {
-      method: opts.method ?? "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": isRaw
-          ? (opts.contentType ?? "application/octet-stream")
-          : "application/json",
-      },
-      body: isRaw ? opts.rawBody : opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    });
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: opts.method ?? "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": isRaw
+            ? (opts.contentType ?? "application/octet-stream")
+            : "application/json",
+        },
+        body: isRaw
+          ? opts.rawBody
+          : opts.body === undefined
+            ? undefined
+            : JSON.stringify(opts.body),
+        // Covers reading the body too, since it shares the fetch's signal.
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      throw isTimeout(error) ? timeoutError(path, timeoutMs) : networkError(error);
+    }
 
     if (res.status === 401 && !didAuthRetry) {
       logger.warn("Got 401 from Sirv; refreshing token and retrying once");
@@ -92,20 +122,23 @@ export class SirvClient {
       return this.send<T>(path, opts, true, rateLimitAttempt);
     }
 
-    if (res.status === 429 && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
-      const waitMs = retryAfterMs(res, rateLimitAttempt);
-      logger.warn(`Rate limited by Sirv (429); backing off ${waitMs}ms`, {
+    const waitMs = res.status === 429 ? shortRetryAfterMs(res) : undefined;
+    if (waitMs !== undefined && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+      logger.warn(`Rate limited by Sirv (429); retrying in ${waitMs}ms as instructed`, {
         attempt: rateLimitAttempt + 1,
       });
       await delay(waitMs);
       return this.send<T>(path, opts, didAuthRetry, rateLimitAttempt + 1);
     }
 
-    if (!res.ok) {
-      throw new SirvApiError(res.status, await toSirvError(res));
+    try {
+      if (!res.ok) {
+        throw new SirvApiError(res.status, describeHttpError(res.status, await res.text()));
+      }
+      return await parseBody<T>(res);
+    } catch (error) {
+      throw isTimeout(error) ? timeoutError(path, timeoutMs) : error;
     }
-
-    return parseBody<T>(res);
   }
 }
 
@@ -115,14 +148,23 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Honor Retry-After if present, else exponential backoff (1s, 2s, 4s) + jitter. */
-function retryAfterMs(res: Response, attempt: number): number {
-  const header = res.headers.get("retry-after");
-  if (header) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds)) return Math.min(seconds * 1000, 30_000);
-  }
-  return 2 ** attempt * 1000 + Math.floor(Math.random() * 250);
+// Longest wait worth sitting through inside one tool call (see the assumed
+// host budget at DEFAULT_TIMEOUT_MS).
+const MAX_RETRY_WAIT_MS = 5_000;
+
+/**
+ * How long to wait before retrying a 429, or undefined to not retry at all.
+ *
+ * Sirv's limits are per endpoint per hour, and its 429 says further failed
+ * requests lengthen the wait. So a retry is only right when the server itself
+ * names a wait short enough to sit through; guessing a backoff just burns the
+ * user's quota and, on an endpoint whose limit is 0, can never succeed.
+ */
+function shortRetryAfterMs(res: Response): number | undefined {
+  const seconds = Number(res.headers.get("retry-after") ?? Number.NaN);
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+  const ms = seconds * 1000;
+  return ms <= MAX_RETRY_WAIT_MS ? ms : undefined;
 }
 
 async function parseBody<T>(res: Response): Promise<T> {
@@ -133,41 +175,4 @@ async function parseBody<T>(res: Response): Promise<T> {
   } catch {
     return text as T;
   }
-}
-
-async function toSirvError(res: Response): Promise<SirvError> {
-  let raw = "";
-  try {
-    raw = await res.text();
-  } catch {
-    // ignore
-  }
-
-  let message = raw;
-  try {
-    const parsed = JSON.parse(raw);
-    message = parsed.message ?? parsed.error ?? raw;
-  } catch {
-    // raw stays as-is
-  }
-
-  const code = `HTTP_${res.status}`;
-  let hint: string | undefined;
-  switch (res.status) {
-    case 401:
-      hint = "Authentication failed - check SIRV_CLIENT_ID / SIRV_CLIENT_SECRET.";
-      break;
-    case 403:
-      hint =
-        "The API client lacks the scope for this action. Check its permissions in the Sirv dashboard.";
-      break;
-    case 404:
-      hint = "The resource or file path was not found. Verify the path starts with '/'.";
-      break;
-    case 429:
-      hint = "Rate limit hit. Wait and retry; see remaining quota via GET /account/limits.";
-      break;
-  }
-
-  return { code, message: message || `Request failed with status ${res.status}`, hint };
 }

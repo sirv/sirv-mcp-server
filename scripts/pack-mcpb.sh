@@ -15,10 +15,11 @@ trap 'rm -rf "$STAGE"' EXIT
 
 cp manifest.json "$STAGE/manifest.json"
 cp bundle/index.cjs "$STAGE/index.cjs"
+cp assets/icon.png "$STAGE/icon.png"
 
 OUT="$ROOT/sirv-mcp.mcpb"
 rm -f "$OUT"
-( cd "$STAGE" && zip -q -r "$OUT" manifest.json index.cjs )
+( cd "$STAGE" && zip -q -r "$OUT" manifest.json index.cjs icon.png )
 
 echo "Created $OUT"
 unzip -l "$OUT"

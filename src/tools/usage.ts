@@ -1,13 +1,18 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SirvClient } from "../client.js";
-import { fail, ok } from "./result.js";
+import { READ_ONLY } from "../schemas.js";
+import { widgetMeta } from "../ui/index.js";
+import { usagePayload } from "../ui/payloads.js";
+import { errorPayload, fail, ok, okUi } from "./result.js";
 
 export function registerUsageTools(server: McpServer, client: SirvClient): void {
   server.registerTool(
     "sirv_get_usage",
     {
+      _meta: widgetMeta("usage"),
       title: "Get Sirv usage (storage / transfer)",
+      annotations: READ_ONLY,
       description: `Get account usage figures: current storage (used/remaining/file count) and/or data-transfer (bandwidth) over a date range. Pick what to fetch with 'metric'. Dates are ISO (YYYY-MM-DD); transfer defaults to the last month.
 
 USE THIS WHEN: "What's my bandwidth usage this month?", "How much storage am I using?", "Show data transfer from 2026-05-01 to 2026-05-26."
@@ -30,18 +35,29 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
     },
     async ({ metric, from, to }) => {
       const want = metric ?? "both";
+      // In parallel, and each may fail on its own: transfer stats aggregate a
+      // month of logs and can be slow, which must not cost the user the
+      // storage figures that came back fine.
+      const [storage, transfer] = await Promise.allSettled([
+        want === "transfer" ? undefined : client.request("/account/storage"),
+        want === "storage" ? undefined : client.request("/stats/http", { query: { from, to } }),
+      ]);
+
+      const failures = [storage, transfer].filter(
+        (r): r is PromiseRejectedResult => r.status === "rejected",
+      );
       const out: Record<string, unknown> = {};
-      try {
-        if (want === "storage" || want === "both") {
-          out.storage = await client.request("/account/storage");
-        }
-        if (want === "transfer" || want === "both") {
-          out.transfer = await client.request("/stats/http", { query: { from, to } });
-        }
-        return ok(out);
-      } catch (error) {
-        return fail(error);
+      if (storage.status === "fulfilled" && storage.value !== undefined) {
+        out.storage = storage.value;
       }
+      if (transfer.status === "fulfilled" && transfer.value !== undefined) {
+        out.transfer = transfer.value;
+      }
+      if (Object.keys(out).length === 0) return fail(failures[0]?.reason);
+
+      if (storage.status === "rejected") out.storageError = errorPayload(storage.reason);
+      if (transfer.status === "rejected") out.transferError = errorPayload(transfer.reason);
+      return okUi(out, usagePayload(out.storage, out.transfer));
     },
   );
 
@@ -49,6 +65,7 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
     "sirv_list_users",
     {
       title: "List Sirv account users",
+      annotations: READ_ONLY,
       description: `List the users (team members) on the account, with their user IDs and roles (owner, admin, user, etc.). Admin-level information.
 
 USE THIS WHEN: "How many team members are on my account?", "Who has access to this Sirv account?"
@@ -73,6 +90,7 @@ EXAMPLE PROMPTS: "List the users on my Sirv account.", "How many people are on t
     "sirv_get_user",
     {
       title: "Get a Sirv user's details",
+      annotations: READ_ONLY,
       description: `Look up one user's name and email by their user ID (the IDs come from sirv_list_users). Use this to turn a user ID into a human-readable name/email.
 
 USE THIS WHEN: "What's the email of user WkGP3hjfklYgN6?", "Who is the owner of this account?" (after listing users).
@@ -102,6 +120,7 @@ EXAMPLE PROMPTS: "Get details for user WkGP3hjfklYgN6."`,
     "sirv_get_billing_plan",
     {
       title: "Get Sirv billing plan",
+      annotations: READ_ONLY,
       description: `Get the account's subscription/billing plan: plan name, price (monthly/quarterly/yearly), storage allowance and data-transfer limit.
 
 USE THIS WHEN: "What plan am I on?", "What's my Sirv storage/transfer allowance?", "How much does my current plan cost?"
