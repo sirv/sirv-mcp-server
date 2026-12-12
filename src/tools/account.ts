@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SirvClient } from "../client.js";
-import { formatBytes } from "../format.js";
+import { formatLimit } from "../format.js";
 import { READ_ONLY } from "../schemas.js";
 import { fail, ok } from "./result.js";
 
@@ -134,7 +134,7 @@ function summarize(a: AccountInfo): string {
   parts.push(`Account "${a.alias ?? "unknown"}"`);
   if (a.cdnURL) parts.push(`CDN ${a.cdnURL}`);
   if (typeof a.fileSizeLimit === "number") {
-    parts.push(`file size limit ${formatBytes(a.fileSizeLimit)}`);
+    parts.push(`file size limit ${formatLimit(a.fileSizeLimit)}`);
   }
   if (a.dateCreated) parts.push(`created ${a.dateCreated.slice(0, 10)}`);
   return parts.join(" - ");

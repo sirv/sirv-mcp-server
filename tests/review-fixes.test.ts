@@ -3,15 +3,21 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeHttpError } from "../src/errors.js";
 import { type ServerOptions, createServer } from "../src/server.js";
+import { fitVideoSize } from "../src/tools/spin-video.js";
 import { transferPeriod } from "../src/tools/usage.js";
 
 const config = { clientId: "id", clientSecret: "secret", baseUrl: "https://api.test/v2" };
 
 type Reply = { status?: number; body?: unknown };
-type Handler = (path: string, init?: RequestInit) => Reply | undefined;
+type Handler = (path: string, init?: RequestInit, url?: URL) => Reply | undefined;
+type Cdn = (url: URL) => unknown;
 
 /** A fake Sirv API (and CDN). Unhandled API paths answer 404. */
-function fakeSirv(handler: Handler, token: Reply = { body: { token: "tok", expiresIn: 1200 } }) {
+function fakeSirv(
+  handler: Handler,
+  token: Reply = { body: { token: "tok", expiresIn: 1200 } },
+  cdn?: Cdn,
+) {
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -20,13 +26,17 @@ function fakeSirv(handler: Handler, token: Reply = { body: { token: "tok", expir
         status: reply.status ?? 200,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.host !== "api.test")
-      return new Response("gif", { headers: { "Content-Type": "image/gif" } });
+    if (url.host !== "api.test") {
+      const info = cdn?.(url);
+      return info === undefined
+        ? new Response("gif", { headers: { "Content-Type": "image/gif" } })
+        : json({ body: info });
+    }
     const path = url.pathname.replace("/v2", "");
     if (path === "/token") return json(token);
     if (path === "/account") return json({ body: { alias: "demo", cdnURL: "demo.sirv.com" } });
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    return json(handler(path, init) ?? { status: 404, body: { message: "Not Found" } });
+    return json(handler(path, init, url) ?? { status: 404, body: { message: "Not Found" } });
   });
   return calls;
 }
@@ -300,6 +310,231 @@ describe("spin tools", () => {
     });
   });
 
+  /**
+   * A Sirv account holding /x/earth.spin, whose frames are `frame` pixels, plus
+   * whatever files are listed in `existing`. `scaler` stands in for Sirv's image
+   * engine: the size it serves a frame at for a requested box.
+   */
+  function spinAccount(
+    frame: { width: number; height: number },
+    setup: {
+      existing?: string[];
+      scaler?: (box: { width: number; height: number }) => { width: number; height: number };
+    } = {},
+  ) {
+    const seen: { options?: Record<string, unknown>; renames: string[]; rendered: number } = {
+      renames: [],
+      rendered: 0,
+    };
+    const files = new Set(setup.existing ?? []);
+    fakeSirv(
+      (path, init, url) => {
+        const name = url?.searchParams.get("filename") ?? "";
+        if (path === "/files/download") return { body: { layers: { "1": { "1": "f-01.jpg" } } } };
+        if (path === "/files/stat") {
+          if (name === "/x/f-01.jpg") return { body: { meta: frame } };
+          if (!files.has(name)) return undefined;
+          const { width, height } = (seen.options ?? {}) as { width?: number; height?: number };
+          return { body: { meta: { width, height, duration: 10.8 } } };
+        }
+        if (path === "/files/spin2video") {
+          seen.rendered++;
+          seen.options = JSON.parse(String(init?.body)).options;
+          const { width = 800, height = 600 } = seen.options as { width?: number; height?: number };
+          const video = `/x/earth_single_${width}x${height}.mp4`;
+          files.add(video);
+          return { body: { filename: video } };
+        }
+        if (path === "/files/rename") {
+          const from = url?.searchParams.get("from") ?? "";
+          const to = url?.searchParams.get("to") ?? "";
+          seen.renames.push(`${from} -> ${to}`);
+          files.delete(from);
+          files.add(to);
+          return { body: {} };
+        }
+        return undefined;
+      },
+      undefined,
+      setup.scaler
+        ? (url) =>
+            setup.scaler?.({
+              width: Number(url.searchParams.get("w")),
+              height: Number(url.searchParams.get("h")),
+            })
+        : undefined,
+    );
+    return seen;
+  }
+
+  // Sirv fits the frames into the box and names the file after the box, so a
+  // square spin with default settings was 600x600 in "..._800x600.mp4".
+  it("asks for the size the video will really have, so its name is true", async () => {
+    const seen = spinAccount({ width: 1600, height: 1600 });
+    const { body } = await call("sirv_spin_to_video", { filename: "/x/earth.spin" });
+    expect(seen.options).toEqual({ width: 600, height: 600 });
+    expect(body.filename).toBe("/x/earth_single_600x600.mp4");
+    expect(body).toMatchObject({ width: 600, height: 600, duration: 10.8 });
+    expect(body.note).toBeUndefined();
+  });
+
+  it("explains a video that is not the size that was asked for", async () => {
+    const seen = spinAccount({ width: 1600, height: 1600 });
+    const { body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      width: 1280,
+      height: 720,
+      loops: 1,
+    });
+    expect(seen.options).toEqual({ width: 720, height: 720, loops: 1 });
+    expect(body.filename).toBe("/x/earth_single_720x720.mp4");
+    expect(body.note).toContain("Asked for 1280x720");
+    expect(body.note).toContain("is 720x720");
+  });
+
+  it("fits a spin's frames into the box that was asked for", () => {
+    const square = { width: 1600, height: 1600 };
+    expect(fitVideoSize(square, {})).toEqual({ width: 600, height: 600 });
+    expect(fitVideoSize(square, { width: 1280, height: 720 })).toEqual({ width: 720, height: 720 });
+    // One side given: that side is used, the other follows.
+    expect(fitVideoSize(square, { width: 640 })).toEqual({ width: 640, height: 640 });
+    expect(fitVideoSize(square, { height: 480 })).toEqual({ width: 480, height: 480 });
+    // ...within Sirv's 1920x1080 maximum.
+    expect(fitVideoSize(square, { width: 1920 })).toEqual({ width: 1080, height: 1080 });
+    expect(fitVideoSize({ width: 1920, height: 1080 }, {})).toEqual({ width: 800, height: 450 });
+    expect(fitVideoSize({ width: 4000, height: 3000 }, {})).toEqual({ width: 800, height: 600 });
+    // Video sides are even.
+    expect(fitVideoSize({ width: 1500, height: 1000 }, {})).toEqual({ width: 800, height: 532 });
+  });
+
+  // Sirv's image engine is not exact: 1400px frames asked for 720 are served at
+  // 719, and the video encoder rounds that down to 718. A real video came out
+  // 718x718 in a file named ..._1280x720.mp4.
+  it("asks Sirv what size it really produces, and requests exactly that", async () => {
+    const square = (box: { width: number; height: number }) => {
+      const side = Math.min(box.width, box.height);
+      return { width: side === 720 ? 719 : side, height: side === 720 ? 719 : side };
+    };
+    const seen = spinAccount({ width: 1400, height: 1400 }, { scaler: square });
+    const { body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      width: 1280,
+      height: 720,
+    });
+    expect(seen.options).toEqual({ width: 718, height: 718 });
+    expect(body.filename).toBe("/x/earth_single_718x718.mp4");
+    expect(body).toMatchObject({ width: 718, height: 718 });
+    expect(body.note).toContain("is 718x718");
+  });
+
+  // The name is the same on every run with the same settings, so a second run
+  // replaced the first video without a word.
+  it("does not render over a video that is already there", async () => {
+    const seen = spinAccount(
+      { width: 1600, height: 1600 },
+      { existing: ["/x/earth_single_600x600.mp4"] },
+    );
+    const { isError, body } = await call("sirv_spin_to_video", { filename: "/x/earth.spin" });
+    expect(isError).toBe(true);
+    expect(body.error.code).toBe("OUTPUT_EXISTS");
+    expect(body.error.message).toContain("Nothing was created");
+    expect(body.error.message).toContain("/x/earth_single_600x600.mp4");
+    expect(seen.rendered).toBe(0);
+  });
+
+  it("replaces the existing video when overwrite is set, and says so", async () => {
+    const seen = spinAccount(
+      { width: 1600, height: 1600 },
+      { existing: ["/x/earth_single_600x600.mp4"] },
+    );
+    const { isError, body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      overwrite: true,
+    });
+    expect(isError).toBe(false);
+    expect(seen.rendered).toBe(1);
+    expect(body.replaced).toEqual(["/x/earth_single_600x600.mp4"]);
+  });
+
+  it("saves the video under the name that was asked for", async () => {
+    const seen = spinAccount({ width: 1600, height: 1600 });
+    const { body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      output_name: "earth-slow",
+      destination_folder: "/videos",
+    });
+    expect(seen.renames).toEqual(["/x/earth_single_600x600.mp4 -> /videos/earth-slow.mp4"]);
+    expect(body.filename).toBe("/videos/earth-slow.mp4");
+    expect(body.url).toBe("https://demo.sirv.com/videos/earth-slow.mp4");
+    expect(body.moved).toBe(true);
+  });
+
+  // A move onto an existing file replaces it on Sirv, so the target is checked
+  // before anything is rendered.
+  it("does not move a new video onto a file that is already at the target", async () => {
+    const seen = spinAccount({ width: 1600, height: 1600 }, { existing: ["/videos/earth.mp4"] });
+    const { isError, body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      output_name: "earth.mp4",
+      destination_folder: "/videos",
+    });
+    expect(isError).toBe(true);
+    expect(body.error.code).toBe("OUTPUT_EXISTS");
+    expect(body.error.message).toContain("/videos/earth.mp4");
+    expect(seen.rendered).toBe(0);
+    expect(seen.renames).toEqual([]);
+  });
+
+  // Sirv renders into its own fixed name first. An earlier video still sitting
+  // there would be destroyed even though the new one is saved elsewhere.
+  it("protects an earlier video at Sirv's own name when saving under another", async () => {
+    const seen = spinAccount(
+      { width: 1600, height: 1600 },
+      { existing: ["/x/earth_single_600x600.mp4"] },
+    );
+    const { isError, body } = await call("sirv_spin_to_video", {
+      filename: "/x/earth.spin",
+      output_name: "second.mp4",
+    });
+    expect(isError).toBe(true);
+    expect(body.error.code).toBe("OUTPUT_EXISTS");
+    expect(body.error.message).toContain("Sirv writes the video to /x/earth_single_600x600.mp4");
+    expect(body.error.hint).toContain("sirv_move_file");
+    expect(seen.rendered).toBe(0);
+  });
+
+  it("rejects an output name that carries a folder", async () => {
+    spinAccount({ width: 1600, height: 1600 });
+    const mcp = await connect();
+    const result = await mcp.callTool({
+      name: "sirv_spin_to_video",
+      arguments: { filename: "/x/earth.spin", output_name: "../other/earth.mp4" },
+    });
+    await mcp.close();
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("file name only");
+  });
+
+  // The ZIP is named after the product identifier, so exporting the same
+  // product again replaced the earlier ZIP.
+  it("does not export over a ZIP that is already there", async () => {
+    const calls = fakeSirv((path, _init, url) => {
+      if (path === "/files/stat" && url?.searchParams.get("filename") === "/x/B0TEST.zip") {
+        return { body: { size: 1 } };
+      }
+      return undefined;
+    });
+    const { isError, body } = await call("sirv_export_spin_360", {
+      filename: "/x/earth.spin",
+      marketplace: "amazon",
+      identifier: "B0TEST",
+    });
+    expect(isError).toBe(true);
+    expect(body.error.code).toBe("OUTPUT_EXISTS");
+    expect(body.error.message).toContain("/x/B0TEST.zip");
+    expect(calls).not.toContain("POST /files/spin2amazon360");
+  });
+
   // Sirv's API has no destination for these: it always writes next to the
   // spin. Asked for another folder, the tool moves the file there itself.
   it("puts the video in the folder that was asked for", async () => {
@@ -367,7 +602,8 @@ describe("spin tools", () => {
     expect(renamed).toBe("yes");
     expect(body.zip).toBe("/mcp-test/B0TEST.zip");
     expect(body.url).toBe("https://demo.sirv.com/mcp-test/B0TEST.zip");
-    expect(body.note).toContain("saved in /mcp-test");
+    expect(body.note).toContain("saved at /mcp-test/B0TEST.zip");
+    expect(body.moved).toBe(true);
   });
 
   it("returns a download link for a marketplace export, not just a path", async () => {

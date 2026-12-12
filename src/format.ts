@@ -26,3 +26,19 @@ export function formatBytes(bytes: unknown): string {
   }
   return `${rounded % 1 === 0 ? String(rounded) : rounded.toFixed(2)} ${units[unit]}`;
 }
+
+/**
+ * An account limit that Sirv defines in binary units. The per-file upload
+ * limit of a "32 MB" plan is 33,554,432 bytes (32 x 1024 x 1024), so writing
+ * it in decimal units gives "33.55 MB", a figure that appears nowhere in Sirv.
+ * Exact binary multiples are therefore named the way the plan names them; any
+ * other value falls back to the ordinary decimal form. This is for limits
+ * only: file sizes, storage and transfer are decimal (see formatBytes).
+ */
+export function formatLimit(bytes: unknown): string {
+  if (typeof bytes !== "number" || !Number.isInteger(bytes) || bytes <= 0)
+    return formatBytes(bytes);
+  if (bytes % 1024 ** 3 === 0) return `${bytes / 1024 ** 3} GB`;
+  if (bytes % 1024 ** 2 === 0) return `${bytes / 1024 ** 2} MB`;
+  return formatBytes(bytes);
+}

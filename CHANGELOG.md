@@ -4,6 +4,64 @@ All notable changes to `@sirv/mcp-server`. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [semver](https://semver.org/).
 
+## [0.8.16] - 2026-12-12
+
+### Fixed
+
+- **The account's file size limit read "33.55 MB".** 0.8.9 moved it to decimal
+  units on the strength of a made-up test value. A real account returns
+  33,554,432 bytes: Sirv defines this limit in binary units, and it is the
+  plan's "32 MB". Limits that are exact binary multiples are now named that
+  way; file sizes, storage and transfer stay decimal.
+
+## [0.8.15] - 2026-12-12
+
+### Fixed
+
+- **A spin's video could still be named a pixel or two off its real size.**
+  Sirv's image engine does not always match the arithmetic: 1400px frames
+  asked for 720 are served at 719, and the encoder rounds that down, so a
+  video came out 718x718 in a file named `..._1280x720.mp4` (or `_720x720`
+  with 0.8.14). `sirv_spin_to_video` now asks Sirv what size a frame really
+  comes out at for the requested box (`?w=..&h=..&info` on the frame) and
+  requests exactly that, so the name and the video agree. The arithmetic is
+  the fallback when the CDN cannot be asked.
+- **A move onto an existing file replaced it.** `destination_folder` (0.8.12)
+  moved the result with a rename, and on Sirv a rename onto an existing file
+  replaces that file; the changelog and tool text wrongly said nothing was
+  overwritten. The target is now checked before anything is created.
+
+### Added
+
+- **`output_name` on `sirv_spin_to_video` and `sirv_export_spin_360`**: the
+  file name for the video or ZIP, with or without `destination_folder`.
+- **Existing files are protected.** Sirv names the video after the spin and
+  the settings, and the ZIP after the product identifier, so a repeat run
+  replaced the earlier file without a word. Both tools now look first: if a
+  file is already where Sirv would write or where the result would be saved,
+  nothing is created and `OUTPUT_EXISTS` names the file. `overwrite: true`
+  replaces it and the result lists what was replaced. Both tools are now
+  annotated as destructive, since they can replace a file.
+
+## [0.8.14] - 2026-12-12
+
+### Fixed
+
+- **A spin's video was named after a size it did not have.** Sirv fits the
+  frames into the width x height box and names the file after the box, so a
+  square spin with default settings came out 600x600 in a file called
+  `..._800x600.mp4`. `sirv_spin_to_video` now reads the size of the spin's
+  frames and asks Sirv for the fitted size, so the name states the real size
+  (`..._600x600.mp4`). With only width or only height given, that side is
+  used and the other follows, where Sirv would have fitted the video into
+  its default for the missing side. If the frames cannot be read, the
+  conversion runs as before.
+
+### Changed
+
+- `sirv_spin_to_video` returns the video's real `width`, `height` and
+  `duration`, and a note when that is not the size that was asked for.
+
 ## [0.8.13] - 2026-12-11
 
 ### Changed

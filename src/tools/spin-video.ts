@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CONVERSION_TIMEOUT_MS, SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { ADDITIVE, READ_ONLY, dirPath, filePath } from "../schemas.js";
+import { ADDITIVE, DESTRUCTIVE, READ_ONLY, dirPath, filePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import {
   encodePath,
@@ -97,14 +97,16 @@ EXAMPLE PROMPTS: "Convert /videos/turntable.mp4 to a 360 spin with 48 frames."`,
     "sirv_spin_to_video",
     {
       title: "Convert a 360 spin to a video",
-      annotations: ADDITIVE,
+      annotations: DESTRUCTIVE,
       description: `Render an MP4 video from an existing Sirv 360 spin (.spin file). Control output width/height, number of rotation loops, rotation speed, and (for multi-row spins) whether to render one row or all rows.
 
-DEFAULTS when nothing is given: 800x600, 3 rotations, 3600 ms per rotation, one row. Rendering happens before Sirv answers and can take up to a minute for a large spin.
+DEFAULTS when nothing is given: fitted into 800x600, 3 rotations, 3600 ms per rotation, one row. Rendering happens before Sirv answers and can take up to a minute for a large spin.
 
-WHERE IT IS SAVED: Sirv always writes the video next to the spin, as <spin name>_<row>_<width>x<height>.mp4. With destination_folder set, the tool then moves the video into that folder itself, so no separate move is needed. The result's 'filename' and 'url' are where the video finally is.
+WHERE IT IS SAVED: Sirv writes the video next to the spin, as <spin name>_<row>_<width>x<height>.mp4. destination_folder and output_name put it in another folder or under another name; the tool moves it there itself, so no separate move is needed. The result's 'filename' and 'url' are where the video finally is.
 
-SIZE: width and height are a box the video is fitted into, keeping the spin's proportions. A square spin asked for 1280x720 comes out 720x720, although the name Sirv gives the file still says 1280x720.
+EXISTING FILES: Sirv's name is the same on every run with the same settings, so a second run would replace the first video. The tool checks first: if a file is already where the video would be written or saved, nothing is rendered and the result names that file. overwrite=true replaces it; output_name or destination_folder keep both.
+
+SIZE: width and height are a box the video is fitted into, keeping the spin's proportions. The tool asks Sirv what size the frames really come out at for that box and requests exactly that, so the file name states the video's real size: a square spin with default settings gives <spin name>_single_600x600.mp4, and one asked for 1280x720 gives about 720x720 (Sirv's scaler can land a pixel or two under, e.g. 718x718). With only width or only height given, that side is used and the other follows. The result reports the video's real width, height and duration.
 
 USE THIS WHEN: "Make a video of the spin /spins/sku-1234.spin", "Export /spins/coin.spin as a 1080p MP4 with 3 loops".
 DO NOT USE FOR: creating a spin from a video (use sirv_video_to_spin) or getting embed code (use sirv_get_spin_embed_code).
@@ -146,9 +148,13 @@ EXAMPLE PROMPTS: "Convert /spins/sku-1234.spin into a 1280x720 video with 2 loop
         destination_folder: DESTINATION.describe(
           "Folder to put the video in, e.g. /exports. Omit to leave it next to the spin. Created if it does not exist.",
         ),
+        output_name: OUTPUT_NAME.describe(
+          "File name for the video, e.g. shoe-slow.mp4 (.mp4 is added if missing). Omit to keep Sirv's name.",
+        ),
+        overwrite: OVERWRITE,
       },
     },
-    async ({ filename, destination_folder, ...opts }) => {
+    async ({ filename, destination_folder, output_name, overwrite, ...opts }) => {
       if (!isSpinPath(filename)) return fail(notASpin(filename));
       const options: Record<string, number | string> = {};
       for (const [k, v] of Object.entries(opts)) if (v !== undefined) options[k] = v;
@@ -157,18 +163,46 @@ EXAMPLE PROMPTS: "Convert /spins/sku-1234.spin into a 1280x720 video with 2 loop
         // before applying its defaults, so a request without the object fails
         // with HTTP 500 "An internal server error occurred" - which is what
         // every conversion with default settings used to get.
+        // Sirv fits the frames into the width x height box and names the file
+        // after the box, so a square spin came out 600x600 in a file called
+        // ..._800x600.mp4. Asking for the fitted size makes the name true.
+        const frame = await spinFrame(client, filename);
+        const asked = { width: opts.width, height: opts.height };
+        const cdn = frame ? await resolveCdnBase(client, config) : undefined;
+        const fitted = frame ? await realVideoSize(frame, asked, cdn) : undefined;
+        if (fitted) Object.assign(options, fitted);
+
+        // Sirv names the video after the spin and the settings alone, so the
+        // name is known before rendering - and so is whether a run would
+        // replace a video that is already there.
+        const plan: OutputPlan = {
+          sirvPath: sirvVideoPath(filename, options),
+          folder: destination_folder,
+          name: output_name ? withExtension(output_name, ".mp4") : undefined,
+        };
+        const taken = await takenPaths(client, plan);
+        if (taken.length && !overwrite) return fail(outputExists("video", plan, taken));
+
         const result = await client.request<{ filename?: string }>("/files/spin2video", {
           method: "POST",
           body: { filename, options },
           timeoutMs: CONVERSION_TIMEOUT_MS,
         });
-        const placed = await placeOutput(client, result?.filename, destination_folder);
-        const base = placed.path ? await resolveCdnBase(client, config) : undefined;
+        const real = await videoFacts(client, result?.filename);
+        const placed = await settleOutput(client, result?.filename, plan, overwrite === true);
+        const base = placed.path ? (cdn ?? (await resolveCdnBase(client, config))) : undefined;
+        const notes = [
+          fitted && frame ? sizeNote(frame, asked, fitted) : undefined,
+          placed.note,
+        ].filter(Boolean);
         return ok({
           filename: placed.path,
           spin: filename,
           url: placed.path && base ? `${base}${encodePath(placed.path)}` : undefined,
-          ...(placed.note ? { moved: placed.moved, note: placed.note } : {}),
+          ...real,
+          ...(placed.moved !== undefined ? { moved: placed.moved } : {}),
+          ...(taken.length ? { replaced: taken } : {}),
+          ...(notes.length ? { note: notes.join(" ") } : {}),
         });
       } catch (error) {
         return fail(error);
@@ -375,8 +409,8 @@ EXAMPLE PROMPTS: "Build a 1280-wide WebM URL for /videos/demo.mp4."`,
     "sirv_export_spin_360",
     {
       title: "Export a 360 spin for a marketplace",
-      annotations: ADDITIVE,
-      description: `Generate a marketplace-ready ZIP of 360 spin frames that meets a retailer's exact dimension/format/naming requirements, and get a download URL for it. Sirv always saves the ZIP in the account next to the spin; with destination_folder set, the tool then moves it into that folder itself, so no separate move is needed. Supports Amazon, Walmart, Home Depot, Lowe's, Grainger and MSC Direct. You must supply that retailer's product identifier.
+      annotations: DESTRUCTIVE,
+      description: `Generate a marketplace-ready ZIP of 360 spin frames that meets a retailer's exact dimension/format/naming requirements, and get a download URL for it. Sirv always saves the ZIP in the account next to the spin; destination_folder and output_name put it in another folder or under another name, and the tool moves it there itself. The ZIP is named after the product identifier, so exporting the same product again would replace the earlier ZIP: if a file is already where the ZIP would be written or saved, nothing is exported and the result names that file, unless overwrite=true. Supports Amazon, Walmart, Home Depot, Lowe's, Grainger and MSC Direct. You must supply that retailer's product identifier.
 
 USE THIS WHEN: "Export the spin /spins/sku-1234.spin for Amazon (ASIN B0xxxxxxx)", "Make a Walmart 360 zip for this spin (GTIN ...)".
 DO NOT USE FOR: converting a spin to a video (use sirv_spin_to_video) or general zipping (use sirv_zip_files).
@@ -401,9 +435,21 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
         destination_folder: DESTINATION.describe(
           "Folder to put the ZIP in, e.g. /exports. Omit to leave it next to the spin. Created if it does not exist.",
         ),
+        output_name: OUTPUT_NAME.describe(
+          "File name for the ZIP, e.g. shoe-amazon.zip (.zip is added if missing). Omit to keep Sirv's name, <identifier>.zip.",
+        ),
+        overwrite: OVERWRITE,
       },
     },
-    async ({ filename, marketplace, identifier, spin_number, destination_folder }) => {
+    async ({
+      filename,
+      marketplace,
+      identifier,
+      spin_number,
+      destination_folder,
+      output_name,
+      overwrite,
+    }) => {
       if (!isSpinPath(filename)) return fail(notASpin(filename));
       const map: Record<string, { path: string; key: string }> = {
         amazon: { path: "/files/spin2amazon360", key: "asin" },
@@ -420,6 +466,20 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
       const body: Record<string, unknown> = { filename, [target.key]: identifier };
       if (marketplace === "homedepot" && spin_number !== undefined) body.spinNumber = spin_number;
       try {
+        // Sirv names the ZIP after the identifier and puts it next to the spin
+        // (MSC exports go to a fixed folder), so a repeat export of the same
+        // product would replace the earlier ZIP.
+        const plan: OutputPlan = {
+          sirvPath:
+            marketplace === "msc"
+              ? `/.Export/MSC-Spins/${identifier}.zip`
+              : `${dirOf(filename)}/${identifier}.zip`,
+          folder: destination_folder,
+          name: output_name ? withExtension(output_name, ".zip") : undefined,
+        };
+        const taken = await takenPaths(client, plan);
+        if (taken.length && !overwrite) return fail(outputExists("ZIP", plan, taken));
+
         const result = await client.request<{ filename?: string }>(target.path, {
           method: "POST",
           body,
@@ -428,18 +488,18 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
         // Sirv answers with where it saved the ZIP in the account, not a link.
         // Any file in the account is served from its CDN domain, so that is
         // the download URL.
-        const placed = await placeOutput(client, result?.filename, destination_folder);
+        const placed = await settleOutput(client, result?.filename, plan, overwrite === true);
         const zip = placed.path;
         const base = zip ? await resolveCdnBase(client, config) : undefined;
-        const where = placed.moved ? `in ${destination_folder}` : "in the account next to the spin";
         return ok({
           marketplace,
           spin: filename,
           zip,
           url: zip && base ? `${base}${encodePath(zip)}` : undefined,
-          ...(placed.note ? { moved: placed.moved } : {}),
+          ...(placed.moved !== undefined ? { moved: placed.moved } : {}),
+          ...(taken.length ? { replaced: taken } : {}),
           note: zip
-            ? `${placed.moved === false && placed.note ? `${placed.note} ` : ""}The ZIP is saved ${where} and stays there until deleted; 'url' is its download link.`
+            ? `${placed.note ? `${placed.note} ` : ""}The ZIP is saved at ${zip} and stays there until deleted; 'url' is its download link.`
             : "Sirv did not report where it saved the ZIP.",
         });
       } catch (error) {
@@ -456,37 +516,273 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
   );
 }
 
-const DESTINATION = dirPath.optional();
+interface Size {
+  width: number;
+  height: number;
+}
+
+interface Frame extends Size {
+  /** Account path of the frame image. */
+  path: string;
+}
 
 /**
- * Put a file Sirv has just generated where the user asked for it.
+ * One frame of the spin and its pixel size, or undefined when it cannot be
+ * read. A .spin file is JSON listing its frames; the first one is enough,
+ * since a spin's frames share one size. Never throws: without it the
+ * conversion simply runs with whatever size was asked for.
+ */
+async function spinFrame(client: SirvClient, spinPath: string): Promise<Frame | undefined> {
+  try {
+    let spin = await client.request<unknown>("/files/download", { query: { filename: spinPath } });
+    if (typeof spin === "string") spin = JSON.parse(spin);
+    const layers = (spin as { layers?: Record<string, Record<string, unknown>> } | null)?.layers;
+    const row = layers ? Object.values(layers)[0] : undefined;
+    const frame = row ? Object.values(row)[0] : undefined;
+    if (typeof frame !== "string" || !frame) return undefined;
+    const path = frame.startsWith("/") ? frame : `${dirOf(spinPath)}/${frame}`;
+    const stat = await client.request<{ meta?: Partial<Size> }>("/files/stat", {
+      query: { filename: path },
+    });
+    const { width, height } = stat?.meta ?? {};
+    return isPositive(width) && isPositive(height) ? { path, width, height } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isPositive(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/** Video encoders need even sides; Sirv's renderer rounds each side down. */
+function evenDown(side: number): number {
+  return Math.max(2, Math.floor(Math.round(side) / 2) * 2);
+}
+
+/**
+ * The box a video is fitted into for the size that was asked for. With nothing
+ * asked it is Sirv's default, 800x600. A side that was not asked for is left
+ * free (up to Sirv's maximum), so "640 wide" means 640 wide and not "fitted
+ * into 640x600".
+ */
+function videoBox(asked: Partial<Size>): Size {
+  return {
+    width: asked.width ?? (asked.height === undefined ? 800 : 1920),
+    height: asked.height ?? (asked.width === undefined ? 600 : 1080),
+  };
+}
+
+/**
+ * The size a spin's video has by arithmetic: the frames fitted into the box,
+ * keeping their proportions. Close, but Sirv's scaler does not always agree
+ * with it to the pixel - see realVideoSize.
+ */
+export function fitVideoSize(frame: Size, asked: Partial<Size>): Size {
+  const box = videoBox(asked);
+  const scale = Math.min(box.width / frame.width, box.height / frame.height);
+  return { width: evenDown(frame.width * scale), height: evenDown(frame.height * scale) };
+}
+
+/**
+ * The size the video will really have, asked of Sirv itself.
  *
- * The conversion and export endpoints take no destination: they always write
- * next to the spin. Asked to save "in /exports", the model had to notice that
- * and move the file in a second step, and reported the detour to the user.
- * The move is a rename, which creates the folder when it is missing.
+ * Sirv renders the video from frames scaled by its image engine, and that
+ * engine can come out a pixel under the arithmetic: 1400px frames asked for
+ * 720 are served at 719, which the encoder rounds down to 718. A file named
+ * ..._720x720.mp4 would then hold a 718x718 video. The same engine answers
+ * "?w=..&h=..&info" on the frame's CDN address with the size it produces, so
+ * ask it, round down to even as the encoder does, and ask again until the size
+ * requested is the size delivered. Falls back to the arithmetic when the CDN
+ * cannot be asked (a protected folder, say).
+ */
+async function realVideoSize(
+  frame: Frame,
+  asked: Partial<Size>,
+  cdnBase: string | undefined,
+): Promise<Size> {
+  let size = fitVideoSize(frame, asked);
+  if (!cdnBase) return size;
+  let box = videoBox(asked);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const served = await servedSize(`${cdnBase}${encodePath(frame.path)}`, box);
+    if (!served) break;
+    size = { width: evenDown(served.width), height: evenDown(served.height) };
+    if (size.width === box.width && size.height === box.height) break;
+    box = size;
+  }
+  return size;
+}
+
+/** What Sirv's image engine makes of a frame fitted into a box. */
+async function servedSize(frameUrl: string, box: Size): Promise<Size | undefined> {
+  try {
+    const res = await fetch(`${frameUrl}?w=${box.width}&h=${box.height}&info`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return undefined;
+    const { width, height } = (await res.json()) as Partial<Size>;
+    return isPositive(width) && isPositive(height) ? { width, height } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The path Sirv gives a spin's video: <spin name>_<row>_<width>x<height>.mp4. */
+export function sirvVideoPath(spinPath: string, options: Record<string, unknown>): string {
+  const file = baseOf(spinPath);
+  const name = file.endsWith(".spin") ? file.slice(0, -".spin".length) : file;
+  const { row = "single", width = 800, height = 600 } = options;
+  return `${dirOf(spinPath)}/${name}_${row}_${width}x${height}.mp4`;
+}
+
+/** Says why the video is not the size that was asked for, when it is not. */
+function sizeNote(frame: Size, asked: Partial<Size>, fitted: Size): string | undefined {
+  if (asked.width === undefined || asked.height === undefined) return undefined;
+  if (asked.width === fitted.width && asked.height === fitted.height) return undefined;
+  return `Asked for ${asked.width}x${asked.height}; the spin's frames are ${frame.width}x${frame.height}, so the video keeps their proportions and is ${fitted.width}x${fitted.height}.`;
+}
+
+/** What Sirv reports about the finished video: its real size and length. */
+async function videoFacts(
+  client: SirvClient,
+  video: string | undefined,
+): Promise<{ width?: number; height?: number; duration?: number }> {
+  if (!video) return {};
+  try {
+    const stat = await client.request<{ meta?: Record<string, unknown> }>("/files/stat", {
+      query: { filename: video },
+    });
+    const { width, height, duration } = stat?.meta ?? {};
+    return {
+      ...(isPositive(width) ? { width } : {}),
+      ...(isPositive(height) ? { height } : {}),
+      ...(isPositive(duration) ? { duration } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+const DESTINATION = dirPath.optional();
+const OUTPUT_NAME = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((name) => !/[\\/]/.test(name) && name !== "." && name !== "..", {
+    message: "Give a file name only, without a folder (destination_folder sets the folder).",
+  })
+  .optional();
+const OVERWRITE = z
+  .boolean()
+  .optional()
+  .describe(
+    "Replace a file that is already where the output would be written or saved. Without it nothing is created when a file is in the way.",
+  );
+
+/** The folder part of an account path ("" for a file in the root). */
+function dirOf(path: string): string {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+function baseOf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+function withExtension(name: string, extension: string): string {
+  return name.toLowerCase().endsWith(extension) ? name : `${name}${extension}`;
+}
+
+/**
+ * Where a generated file goes. Sirv's conversion and export endpoints take no
+ * destination and no name: they write to a path fixed by the spin and the
+ * settings (sirvPath). A folder or name the user asked for is applied by
+ * moving the file afterwards.
+ */
+interface OutputPlan {
+  sirvPath: string;
+  folder?: string;
+  name?: string;
+}
+
+/** Where a file that Sirv wrote at `path` should finally be. */
+function finalPath(plan: OutputPlan, path: string = plan.sirvPath): string {
+  const folder = (plan.folder ?? dirOf(path)).replace(/\/+$/, "");
+  return `${folder}/${plan.name ?? baseOf(path)}`;
+}
+
+async function pathExists(client: SirvClient, path: string): Promise<boolean> {
+  try {
+    await client.request("/files/stat", { query: { filename: path } });
+    return true;
+  } catch (error) {
+    if (error instanceof SirvApiError && error.status === 404) return false;
+    throw error;
+  }
+}
+
+/**
+ * The files a run would replace: whatever already sits where Sirv will write
+ * and where the result is to be saved. Sirv overwrites its own path without
+ * asking, and a move onto an existing file replaces that file too, so both
+ * have to be looked at before anything is created.
+ */
+async function takenPaths(client: SirvClient, plan: OutputPlan): Promise<string[]> {
+  const paths = [...new Set([finalPath(plan), plan.sirvPath])];
+  const exists = await Promise.all(paths.map((path) => pathExists(client, path)));
+  return paths.filter((_, index) => exists[index]);
+}
+
+function outputExists(what: "video" | "ZIP", plan: OutputPlan, taken: string[]) {
+  const target = finalPath(plan);
+  const staging = plan.sirvPath !== target && taken.includes(plan.sirvPath);
+  const facts = [
+    taken.includes(target) ? `A file already exists at ${target}.` : undefined,
+    staging
+      ? `Sirv writes the ${what} to ${plan.sirvPath} before it can be moved or renamed, and a file is already there.`
+      : undefined,
+  ].filter(Boolean);
+  return {
+    code: "OUTPUT_EXISTS",
+    message: `Nothing was created, so nothing was replaced. ${facts.join(" ")}`,
+    hint: staging
+      ? `overwrite=true replaces the existing file. To keep it, the file at ${plan.sirvPath} has to be moved or renamed first (sirv_move_file).`
+      : "overwrite=true replaces the existing file. output_name or destination_folder save the new one under another name or in another folder, which keeps both.",
+  };
+}
+
+/**
+ * Move a file Sirv has just generated to where the user asked for it. The move
+ * is a rename, which creates the folder when it is missing and REPLACES a file
+ * already at the target - hence the checks before it.
  *
  * A failed move is not a failed conversion: the file exists, so say where it
- * is and why it stayed there (usually a file of that name already in the
- * destination, which is never overwritten here).
+ * is and why it stayed there.
  */
-async function placeOutput(
+async function settleOutput(
   client: SirvClient,
   created: string | undefined,
-  folder: string | undefined,
+  plan: OutputPlan,
+  overwrite: boolean,
 ): Promise<{ path: string | undefined; moved?: boolean; note?: string }> {
-  if (!created || !folder) return { path: created };
-  const name = created.slice(created.lastIndexOf("/") + 1);
-  const target = `${folder.replace(/\/+$/, "")}/${name}`;
+  if (!created) return { path: created };
+  const target = finalPath(plan, created);
   if (target === created) return { path: created };
   try {
+    // Sirv did not use the name that was checked beforehand, so this target
+    // has not been looked at yet.
+    if (!overwrite && created !== plan.sirvPath && (await pathExists(client, target))) {
+      return {
+        path: created,
+        moved: false,
+        note: `The file was created at ${created}. It was not moved to ${target}, because a file is already there.`,
+      };
+    }
     await client.request("/files/rename", { method: "POST", query: { from: created, to: target } });
-    return { path: target, moved: true, note: `Saved in ${folder}, as asked.` };
+    return { path: target, moved: true, note: `Saved as ${target}.` };
   } catch (error) {
     return {
       path: created,
       moved: false,
-      note: `The file was created, but could not be moved to ${folder}: ${errorPayload(error).message} It is at ${created}.`,
+      note: `The file was created, but could not be moved to ${target}: ${errorPayload(error).message} It is at ${created}.`,
     };
   }
 }

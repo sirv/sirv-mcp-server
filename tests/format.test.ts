@@ -2,7 +2,7 @@ import vm from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatBytes } from "../src/format.js";
+import { formatBytes, formatLimit } from "../src/format.js";
 import { createServer } from "../src/server.js";
 import { BOOTSTRAP_JS } from "../src/ui/shared.js";
 
@@ -46,14 +46,27 @@ describe("formatBytes", () => {
   });
 });
 
+describe("formatLimit", () => {
+  it("names a binary-defined limit the way the plan does", () => {
+    expect(formatLimit(33_554_432)).toBe("32 MB");
+    expect(formatLimit(3_145_728)).toBe("3 MB");
+    expect(formatLimit(2 * 1024 ** 3)).toBe("2 GB");
+  });
+  it("uses decimal units for anything that is not an exact binary multiple", () => {
+    expect(formatLimit(50_000_000)).toBe("50 MB");
+    expect(formatLimit(3_610_000)).toBe("3.61 MB");
+    expect(formatLimit(undefined)).toBe("");
+  });
+});
+
 describe("sizes the server writes itself", () => {
-  it("states the account's file size limit in decimal units", async () => {
+  it("states the account's file size limit as Sirv's plans name it", async () => {
     vi.stubGlobal("fetch", async (input: URL | string) => {
       const path = new URL(String(input)).pathname.replace("/v2", "");
       const body =
         path === "/token"
           ? { token: "tok", expiresIn: 1200 }
-          : { alias: "demo", cdnURL: "demo.sirv.com", fileSizeLimit: 50_000_000 };
+          : { alias: "demo", cdnURL: "demo.sirv.com", fileSizeLimit: 33_554_432 };
       return new Response(JSON.stringify(body), {
         headers: { "Content-Type": "application/json" },
       });
@@ -67,9 +80,10 @@ describe("sizes the server writes itself", () => {
     const instructions = mcp.getInstructions() ?? "";
     await mcp.close();
     const text = JSON.stringify(result.content);
-    // 50,000,000 bytes divided by 1024 twice read "47.7 MB".
-    expect(text).toContain("file size limit 50 MB");
-    expect(text).not.toContain("47.7");
+    // The value a real account returns: 32 x 1024 x 1024. Sirv defines this
+    // limit in binary units, so decimal units would say "33.55 MB".
+    expect(text).toContain("file size limit 32 MB");
+    expect(text).not.toContain("33.55");
     // The model converts the raw byte counts in listings itself.
     expect(instructions).toContain("1 MB = 1,000,000 bytes");
   });
