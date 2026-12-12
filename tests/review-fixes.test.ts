@@ -182,6 +182,7 @@ describe("upload from the user's computer", () => {
     expect(tools.map((t) => t.name)).not.toContain("sirv_upload_file");
     const fetchTool = tools.find((t) => t.name === "sirv_fetch_url");
     expect(fetchTool?.description).toContain("CANNOT read files from the user's computer");
+    expect(fetchTool?.description).toContain("https://my.sirv.com");
     // No description may send the model to a tool that is not there.
     for (const tool of tools) expect(tool.description, tool.name).not.toContain("sirv_upload_file");
   });
@@ -539,7 +540,8 @@ describe("spin tools", () => {
   // spin. Asked for another folder, the tool moves the file there itself.
   it("puts the video in the folder that was asked for", async () => {
     const calls = fakeSirv((path) => {
-      if (path === "/files/spin2video") return { body: { filename: "/x/earth_single_800x600.mp4" } };
+      if (path === "/files/spin2video")
+        return { body: { filename: "/x/earth_single_800x600.mp4" } };
       if (path === "/files/rename") return { body: {} };
       return undefined;
     });
@@ -556,7 +558,9 @@ describe("spin tools", () => {
 
   it("does not move anything when no folder is asked for", async () => {
     const calls = fakeSirv((path) =>
-      path === "/files/spin2video" ? { body: { filename: "/x/earth_single_800x600.mp4" } } : undefined,
+      path === "/files/spin2video"
+        ? { body: { filename: "/x/earth_single_800x600.mp4" } }
+        : undefined,
     );
     const { body } = await call("sirv_spin_to_video", { filename: "/x/earth.spin" });
     expect(calls).not.toContain("POST /files/rename");
@@ -568,8 +572,10 @@ describe("spin tools", () => {
   // this must not read as a failed conversion.
   it("says where the video is when it cannot be moved", async () => {
     fakeSirv((path) => {
-      if (path === "/files/spin2video") return { body: { filename: "/x/earth_single_800x600.mp4" } };
-      if (path === "/files/rename") return { status: 400, body: { message: "EEXIST: file exists" } };
+      if (path === "/files/spin2video")
+        return { body: { filename: "/x/earth_single_800x600.mp4" } };
+      if (path === "/files/rename")
+        return { status: 400, body: { message: "EEXIST: file exists" } };
       return undefined;
     });
     const { isError, body } = await call("sirv_spin_to_video", {

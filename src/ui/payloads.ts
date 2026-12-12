@@ -116,7 +116,7 @@ export function usagePayload(
 function toStorage(raw: unknown): UsagePayload["storage"] {
   const rec = asRecord(raw);
   const used = num(rec?.used);
-  if (!rec || used === undefined) return null;
+  if (!rec || used === undefined || used < 0) return null;
   const plan = num(rec.plan);
   const total = plan !== undefined ? plan + (num(rec.extra) ?? 0) : plus(used, num(rec.remaining));
   const files = num(rec.files);
@@ -139,17 +139,25 @@ function toTransfer(raw: unknown): UsagePayload["transfer"] {
   const rec = asRecord(raw);
   if (!rec) return null;
 
-  const days = Object.entries(rec)
-    .filter(([key]) => /^\d{10,}$/.test(key))
-    .map(([key, value]) => {
-      const total = asRecord(asRecord(value)?.total);
-      return {
-        time: Number(key),
-        bytes: num(total?.size) ?? 0,
-        requests: num(total?.count) ?? 0,
-      };
-    })
-    .sort((a, b) => a.time - b.time);
+  const days = [];
+  for (const [key, value] of Object.entries(rec)) {
+    if (!/^\d{10,}$/.test(key)) continue;
+    const time = Number(key);
+    const total = asRecord(asRecord(value)?.total);
+    const bytes = num(total?.size);
+    const requests = num(total?.count);
+    // A partial sum can look plausible even if one day's data is missing.
+    if (
+      !Number.isFinite(new Date(time).getTime()) ||
+      bytes === undefined ||
+      bytes < 0 ||
+      requests === undefined ||
+      requests < 0
+    )
+      return null;
+    days.push({ time, bytes, requests });
+  }
+  days.sort((a, b) => a.time - b.time);
   // No daily entries means a shape this does not understand. Say nothing
   // rather than a confident zero.
   if (days.length === 0) return null;
@@ -205,10 +213,8 @@ function joinPath(dir: string | undefined, name: string | undefined): string | u
 }
 
 function totalOf(root: Record<string, unknown> | undefined, fallback: number): number {
-  const total = num(root?.total) ?? num(root?.count);
-  if (typeof total === "number") return total;
-  const nested = asRecord(root?.total);
-  return num(nested?.value) ?? fallback;
+  const total = root?.total ?? root?.count ?? asRecord(root?.hits)?.total;
+  return num(total) ?? num(asRecord(total)?.value) ?? fallback;
 }
 
 function firstArray(root: Record<string, unknown> | undefined, keys: string[]): unknown[] {

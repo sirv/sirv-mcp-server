@@ -5,11 +5,8 @@ Official [Model Context Protocol](https://modelcontextprotocol.io) server for
 spin and video - from Claude, Cursor, Windsurf and any other MCP client, in
 plain language.
 
-> **60-second pitch:** Point your AI assistant at your Sirv account and say what
-> you want. "Find every PNG in /aw26 with no tags, remove their backgrounds, and
-> tag them 'cutout'." No SDK, no dashboard clicking, no docs to read. The server
-> is a thin, well-described wrapper over the Sirv REST API, so the assistant
-> picks the right call and runs it.
+> Try asking "Find the PNGs tagged 'hero' in /aw26 and give me a 600 px
+> WebP link for each one."
 
 ## Requirements
 
@@ -166,12 +163,12 @@ carried inside an OAuth access token.
 | `sirv_create_folder`       | Create an empty folder.                                                  |
 | `sirv_delete_folder`       | Delete a folder and contents (async; requires `confirm=true`).           |
 | `sirv_folder_options`      | Get/set folder options (spin scanning, listing).                         |
-| `sirv_build_image_url`     | Build a Sirv CDN transformation URL (local, no API call).                |
+| `sirv_build_image_url`     | Build an image URL. Check the file on the connected account.                |
 | `sirv_explain_url`         | Parse a Sirv URL into human-readable transformations.                    |
 | `sirv_video_to_spin`       | Create a 360 spin from a video.                                          |
 | `sirv_spin_to_video`       | Render an MP4 from a 360 spin.                                           |
-| `sirv_get_spin_embed_code` | Generate the HTML embed snippet for a spin (local).                      |
-| `sirv_build_video_url`     | Build a Sirv CDN video URL (local).                                     |
+| `sirv_get_spin_embed_code` | Generate embed HTML and optionally fetch a preview.                      |
+| `sirv_build_video_url`     | Build a video URL with a domain override or account lookup.                                     |
 | `sirv_export_spin_360`     | Export a spin as a marketplace-ready ZIP (Amazon, Walmart, etc.).        |
 | `sirv_get_usage`           | Storage and/or data-transfer usage.                                      |
 | `sirv_list_users`          | List account users and roles.                                           |
@@ -206,8 +203,8 @@ tool-selection benchmark. A few to try:
   `SIRV_CLIENT_SECRET`.
 - **HTTP 401** - bad client ID/secret, or the client was deleted. Re-create it.
 - **HTTP 403** - the API client lacks the required scope; grant it.
-- **HTTP 429** - rate limited; the client backs off and retries. Check
-  remaining quota with a usage prompt.
+- **HTTP 429** - the client retries only when Sirv gives a short wait and
+  the endpoint has a nonzero allowance. Check your account limits.
 - **"NO_CDN_DOMAIN"** from URL tools - the account CDN domain could not be
   detected; check credentials or pass `account_alias`.
 - **File path errors** - paths must be absolute and start with `/`.
@@ -217,8 +214,11 @@ tool-selection benchmark. A few to try:
 - No AI tools (background removal/replace, upscale, alt-text generation) and no
   `purge_cache`. AI methods were intentionally excluded from this build. Alt
   text can still be set manually via `sirv_set_file_meta` description.
-- `sirv_search_files` returns up to 1000 results; the scroll API for larger
-  sets is not yet wrapped.
+- `sirv_search_files` returns up to 100 results per page. Use `from` and
+  `size` to page through the first 1000 matches. Narrow larger searches.
+- Spin exports check for existing files before rendering and again before
+  a move. The API checks and writes are separate. Give simultaneous exports
+  distinct source and destination paths to avoid overwriting files.
 - Async jobs (zip, folder delete) are briefly polled; long-running jobs return a
   job id rather than blocking until completion.
 - Still uncovered (lower-priority REST endpoints): account mutation (update,
@@ -230,6 +230,9 @@ tool-selection benchmark. A few to try:
   your account.
 
 ## Development
+
+See [the regression test guide](docs/testing.md) for CLI and desktop
+package checks, browser tests, Oracles and Spock.
 
 ```bash
 npm run typecheck   # tsc --noEmit

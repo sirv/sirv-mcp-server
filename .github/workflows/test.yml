@@ -1,0 +1,36 @@
+name: Test Sirv MCP
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm exec --yes --package=spock-cli@0.16.0 -- spock check --quiet --workers 2
+      - run: npm exec --yes --package=spock-cli@0.16.0 -- npm run test:coverage
+        env:
+          SPOCK_BIN: spock
+      - run: npm run build
+      - run: npm run test:workflows
+        env:
+          SIRV_TEST_ENTRY: dist/index.js
+      - run: npm run pack:mcpb
+      - run: npm run test:mcpb
+      - run: npx playwright-core install --with-deps --only-shell chromium
+      - run: npm run test:browser
+        env:
+          SIRV_TEST_ENTRY: bundle/index.cjs

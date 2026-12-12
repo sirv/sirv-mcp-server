@@ -13,13 +13,28 @@ export function registerSecret(value: string | undefined): void {
 }
 
 export function maskSecrets(input: string): string {
-  let out = input;
+  // Find matches in the original input so one replacement cannot break another.
+  let hidden: Uint8Array | undefined;
   for (const secret of secrets) {
-    out = out.split(secret).join("***");
+    for (let i = input.indexOf(secret); i !== -1; i = input.indexOf(secret, i + 1)) {
+      hidden ??= new Uint8Array(input.length);
+      hidden.fill(1, i, i + secret.length);
+    }
   }
-  // Belt-and-braces: redact bearer tokens we may not have registered yet.
-  out = out.replace(/(Bearer\s+)[A-Za-z0-9._\-+/=]+/gi, "$1***");
-  return out;
+  for (const token of input.matchAll(/(Bearer\s+)[A-Za-z0-9._\-+/=]+/gi)) {
+    hidden ??= new Uint8Array(input.length);
+    hidden.fill(1, token.index + (token[1]?.length ?? 0), token.index + token[0].length);
+  }
+  if (!hidden) return input;
+
+  let out = "";
+  let end = 0;
+  for (let start = hidden.indexOf(1); start !== -1; start = hidden.indexOf(1, end)) {
+    out += `${input.slice(end, start)}***`;
+    end = hidden.indexOf(0, start);
+    if (end === -1) return out;
+  }
+  return out + input.slice(end);
 }
 
 function write(level: string, msg: string, meta?: unknown): void {

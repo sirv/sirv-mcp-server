@@ -12,12 +12,13 @@ import {
   TRASH_NOTE,
   confirm,
   confirmationRequired,
+  dirPath,
   filePath,
 } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import { galleryFromReaddir, galleryFromSearch } from "../ui/payloads.js";
-import { resolveCdnBase } from "../url.js";
-import { fail, ok, okUi } from "./result.js";
+import { encodePath, resolveCdnBase } from "../url.js";
+import { errorPayload, fail, ok, okUi } from "./result.js";
 
 const CONTENT_TYPES: Record<string, string> = {
   jpg: "image/jpeg",
@@ -34,8 +35,9 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 function guessContentType(name: string): string {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return CONTENT_TYPES[ext] ?? "application/octet-stream";
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  const type = CONTENT_TYPES[ext];
+  return typeof type === "string" ? type : "application/octet-stream";
 }
 
 const CANNOT_CLEAR_NOTE =
@@ -76,28 +78,29 @@ EXAMPLE PROMPTS THAT SHOULD TRIGGER THIS:
 - "Find all PNGs uploaded last week tagged 'hero'." -> query: extension:.png AND meta.tags:hero AND ctime:[now-7d TO now]
 - "Which files in /products are larger than 5 MB?" -> query: dirname:\\/products AND size:[5000000 TO *] (size is in bytes; Sirv counts 1 MB as 1,000,000 bytes, not 1,048,576)
 
-Deleted files in /.Trash are EXCLUDED by default - pass include_trash=true to see them.
+Use dirname.raw for the immediate folder and dirname.paths for its whole subtree. Deleted files in /.Trash are EXCLUDED by default - pass include_trash=true to see them.
 
-Returns a compact list: { total, returned, files: [{path, name, isDirectory, size, contentType, mtime}], query }. Up to 1000 results per call (use 'from'/'size' to page). For very large result sets, the scroll API exists but is not yet exposed as a tool.`,
+Returns a compact list: { total, returned, files: [{path, name, isDirectory, size, contentType, mtime}], query }. Up to 100 results per call. Page through the first 1000 matches with from and size. For very large result sets, the scroll API exists but is not yet exposed as a tool.`,
       inputSchema: {
         query: z
           .string()
           .describe(
-            "Lucene-style query, e.g. `extension:.jpg AND mtime:[now-30d TO now] AND -dirname:\\/.Trash`. Escape leading slashes in paths as \\/.",
+            "Lucene-style query, e.g. `extension:.jpg AND mtime:[now-30d TO now] AND -dirname.paths:\\/.Trash`. Escape leading slashes in paths as \\/.",
           ),
         from: z
           .number()
           .int()
           .min(0)
+          .max(999)
           .optional()
-          .describe("Offset of the first result (pagination)."),
+          .describe("Offset of the first result (0-999)."),
         size: z
           .number()
           .int()
           .min(1)
-          .max(1000)
+          .max(100)
           .optional()
-          .describe("Max results to return (1-1000, default 100)."),
+          .describe("Page size (1-100). Defaults to 100 or the rest of the 1000-result window."),
         sort: z
           .record(z.enum(["asc", "desc"]))
           .optional()
@@ -111,13 +114,26 @@ Returns a compact list: { total, returned, files: [{path, name, isDirectory, siz
       },
     },
     async ({ query, from, size, sort, include_trash }) => {
-      // Deleted files live under /.Trash and otherwise surface alongside live
-      // ones, which sends the model back to search again with a narrower query.
-      const effectiveQuery = include_trash ? query : `(${query}) AND NOT dirname:*Trash*`;
+      const remaining = 1000 - (from ?? 0);
+      if (size !== undefined && size > remaining) {
+        return fail({
+          code: "SEARCH_WINDOW_EXCEEDED",
+          message: `Only the first 1000 matches are available. Use size <= ${remaining} or narrow the query.`,
+        });
+      }
+      // A slash starts a Lucene regular expression. Leave quoted phrases intact.
+      const normalized = query.replace(
+        /"(?:\\.|[^"\\])*"|((?:^|[\s(])[+-]?)contentType:([\w.+-]+\/[\w.+-]+)(?=$|[\s)])/g,
+        (match, prefix, mime) => (mime ? `${prefix}contentType:"${mime}"` : match),
+      );
+      // Match the Trash subtree only. A wildcard also hid products in folders like "Trash cans".
+      const effectiveQuery = include_trash
+        ? normalized
+        : `(${normalized}) AND NOT dirname.paths:\\/.Trash`;
       try {
         const result = await client.request("/files/search", {
           method: "POST",
-          body: { query: effectiveQuery, from, size: size ?? 100, sort },
+          body: { query: effectiveQuery, from, size: size ?? Math.min(100, remaining), sort },
         });
         const base = await resolveCdnBase(client, config);
         // An explicit sort request wins; otherwise order alphabetically, since
@@ -164,9 +180,8 @@ DO NOT USE FOR:
 
 EXAMPLE PROMPTS: "Show me everything in the /aw26 folder.", "What's inside /products/raw?"`,
       inputSchema: {
-        dirname: z
-          .string()
-          .min(1)
+        dirname: dirPath
+          .default("/")
           .describe("Absolute folder path, e.g. /aw26 (defaults to '/' for the root)."),
         continuation: z
           .string()
@@ -216,8 +231,8 @@ EXAMPLE PROMPTS: "What metadata is set on /products/shoe-01.jpg?", "Show details
         if (include_meta !== false) {
           try {
             meta = await client.request("/files/meta", { query: { filename } });
-          } catch {
-            meta = null;
+          } catch (error) {
+            return ok({ filename, stat, meta: null, metaError: errorPayload(error) });
           }
         }
         return ok({ filename, stat, meta });
@@ -374,7 +389,7 @@ EXAMPLE PROMPTS: "Add tags 'autumn' and 'menswear' to /aw26/jacket.jpg.", "Set a
       if (tags !== undefined) body.tags = tags;
       if (title !== undefined && !blank(title)) body.title = title;
       if (description !== undefined && !blank(description)) body.description = description;
-      if (product !== undefined) body.product = product;
+      if (product && Object.keys(product).length) body.product = product;
       if (Object.keys(body).length === 0) {
         return fail(
           notCleared.length
@@ -425,24 +440,59 @@ EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip th
       },
     },
     async ({ filenames, zip_filename }) => {
+      let id: string | undefined;
       try {
         const started = await client.request<{ id?: string }>("/files/zip", {
           method: "POST",
           body: { filenames, ...(zip_filename ? { zipFilename: zip_filename } : {}) },
         });
-        const id = started?.id;
-        if (!id) return ok({ status: "processing", note: "No job id returned." });
+        id = started?.id;
+        if (typeof id !== "string" || !id.trim()) {
+          return fail({
+            code: "ZIP_JOB_UNKNOWN",
+            message: "Sirv returned no ZIP job ID. Check the destination before trying again.",
+          });
+        }
         for (let i = 0; i < 15; i++) {
           await sleep(2000);
           const job = await client.request<{ progress?: number; result?: unknown }>("/files/zip", {
             query: { id },
           });
-          if (typeof job?.progress === "number" && job.progress >= 100) {
-            return ok({ status: "completed", jobId: id, result: job.result });
+          if (
+            typeof job?.progress !== "number" ||
+            !Number.isFinite(job.progress) ||
+            job.progress < 0 ||
+            job.progress > 100
+          ) {
+            throw new SirvApiError(502, {
+              code: "INVALID_JOB_STATUS",
+              message: "Sirv did not return valid ZIP progress.",
+            });
+          }
+          if (job.progress === 100) {
+            const result = job.result;
+            const hasOutput =
+              typeof result === "string"
+                ? result.trim().length > 0
+                : result !== null && typeof result === "object" && Object.keys(result).length > 0;
+            if (!hasOutput) {
+              throw new SirvApiError(502, {
+                code: "MISSING_ZIP_RESULT",
+                message: "Sirv returned no archive for the finished ZIP job.",
+              });
+            }
+            return ok({ status: "completed", jobId: id, result });
           }
         }
         return ok({ status: "processing", jobId: id, note: "Still zipping after 30s." });
       } catch (error) {
+        if (id && !(error instanceof SirvApiError && error.status === 400))
+          return ok({
+            status: "unknown",
+            jobId: id,
+            verificationError: errorPayload(error),
+            note: "Sirv accepted the ZIP job but its output could not be confirmed. Check the destination before retrying.",
+          });
         return fail(await explainZipFailure(client, filenames, error));
       }
     },
@@ -482,10 +532,22 @@ EXAMPLE PROMPTS: "Create a 3600-second signed URL for /private/report.pdf."`,
             ...(alias ? { alias } : {}),
           },
         });
+        // The API appends the JWT to the raw filename, which may itself contain ? or #.
+        // Leave already escaped paths and the signed query untouched.
+        let url = result?.url;
+        if (typeof url !== "string" || !url.trim()) {
+          return fail({
+            code: "MISSING_SIGNED_URL",
+            message: "Sirv did not return a signed link.",
+          });
+        }
+        const jwt = url.lastIndexOf("?jwt=");
+        if (jwt > 0 && url.slice(0, jwt).endsWith(filename)) {
+          url = url.slice(0, jwt - filename.length) + encodePath(filename) + url.slice(jwt);
+        }
         return ok({
           filename,
-          // Sirv returns the path unencoded; a space in it would break the link.
-          url: result?.url ? encodeURI(result.url) : undefined,
+          url,
           expires_in,
           note: "The link works only while the file's folder has JWT protection with the same secret that is saved with this connection.",
         });

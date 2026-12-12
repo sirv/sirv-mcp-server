@@ -1,0 +1,47 @@
+// Two requests present the same valid refresh token. Both may read the
+// record before either removes it. The old provider issued a replacement
+// even if the other request had already consumed the grant.
+const REQUIRE_REMOVAL: Bool;
+
+struct State {
+    reads: Nat,
+    attempts: Nat,
+    issued: Nat,
+    live: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { reads: 0, attempts: 0, issued: 0, live: true }
+    }
+    action read(self) -> State {
+        require self.reads < 2 && self.live;
+        Self { ..self, reads: self.reads + 1 }
+    }
+    action exchange(self) -> State {
+        require self.attempts < self.reads && (self.live || !REQUIRE_REMOVAL);
+        Self { ..self, attempts: self.attempts + 1, live: false, issued: self.issued + 1 }
+    }
+    action refuse(self) -> State {
+        require self.attempts < self.reads && !self.live && REQUIRE_REMOVAL;
+        Self { ..self, attempts: self.attempts + 1 }
+    }
+    action next(self) -> State {
+        any { self.read(), self.exchange(), self.refuse() }
+    }
+    fn single_use(self) -> Bool { self.issued <= 1 }
+}
+
+model checked {
+    const REQUIRE_REMOVAL = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::single_use];
+    deadlock = false;
+}
+
+model unchecked {
+    ..checked;
+    const REQUIRE_REMOVAL = false;
+    expect = invariant(State::single_use);
+}

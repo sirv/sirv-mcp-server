@@ -44,10 +44,24 @@ EXAMPLE PROMPTS: "Fetch https://example.com/photo.jpg into /imports/photo.jpg."`
     },
     async ({ url, dest_path }) => {
       try {
-        const result = await client.request("/files/fetch", {
+        const result = await client.request<
+          Array<{ filename?: string; success?: boolean; error?: string }>
+        >("/files/fetch", {
           method: "POST",
           body: [{ url, filename: dest_path }],
         });
+        const file = Array.isArray(result) && result.length === 1 ? result[0] : undefined;
+        const wrongPath = file?.filename !== undefined && file.filename !== dest_path;
+        if (file?.success !== true || wrongPath) {
+          const reason = wrongPath
+            ? "the receipt names a different file"
+            : file?.error || "missing success status";
+          return fail({
+            code: "FETCH_FAILED",
+            message: `Sirv could not confirm the import to ${dest_path}: ${reason}.`,
+            hint: "Check that the source URL is accessible and verify the destination before retrying.",
+          });
+        }
         return ok({ fetched: dest_path, from: url, result });
       } catch (error) {
         return fail(error);

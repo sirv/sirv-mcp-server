@@ -66,6 +66,7 @@ describe("sirv_delete_folder", () => {
     const { isError, body } = await callDelete({ dirname: DIR, confirm: true });
     expect(isError).toBe(true);
     expect(body.error.code).toBe("FOLDER_NOT_FOUND");
+    expect(body.error.hint).toContain("sirv_list_folder");
     expect(body.error.message).toContain('"demofree"');
     expect(calls).toEqual(["GET /files/stat"]);
   });
@@ -175,7 +176,10 @@ describe("sirv_delete_folder", () => {
       if (path === "/files/stat") return { body: { isDirectory: true } };
       if (path === "/files/readdir") return { body: { contents: [{ filename: "a.jpg" }] } };
       if (path === "/files/batch/delete" && init?.method === "POST") {
-        return { status: 429, body: { message: "stop sending requests until 12:00 then try again" } };
+        return {
+          status: 429,
+          body: { message: "stop sending requests until 12:00 then try again" },
+        };
       }
       if (path === "/account/limits") {
         return { body: { "rest:post:files:batch:delete": { limit: 50, count: 50, remaining: 0 } } };
@@ -185,6 +189,7 @@ describe("sirv_delete_folder", () => {
     const { body } = await callDelete({ dirname: DIR, confirm: true });
     expect(body.error.code).toBe("BATCH_DELETE_UNAVAILABLE");
     expect(body.error.message).toContain("until 12:00");
+    expect(body.error.hint).toMatch(/limit/i);
   });
 
   // Sirv's 429 warns that further failed requests lengthen the wait. When the

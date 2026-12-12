@@ -138,7 +138,7 @@ function svListHtml(items) {
 
 function svRenderGallery(data) {
   var root = document.getElementById("sv-out");
-  if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+  if (!data || !Array.isArray(data.items) || (data.items.length === 0 && !data.continuation)) {
     root.innerHTML = '<div class="sv-empty">No matching files.</div>';
     return;
   }
@@ -193,7 +193,7 @@ function svRenderGallery(data) {
   var next = document.getElementById("sv-next");
   if (next) {
     next.addEventListener("click", function () {
-      svSay("Show the next page of results (continuation " + data.continuation + ")");
+      svSay("Show the next page of " + (data.dirname || "/") + " (continuation " + data.continuation + ")");
     });
   }
 }

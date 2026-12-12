@@ -9,6 +9,15 @@ export const filePath = z
   })
   .describe("Absolute path to the file on Sirv, starting with '/' (e.g. /products/shoe-01.jpg).");
 
+// Browsers resolve these before contacting the CDN, changing the requested file.
+export const stableUrlPath = {
+  check: (path: string) => !path.split("/").some((segment) => segment === "." || segment === ".."),
+  message: "Remove . and .. dot segments from the file path.",
+};
+export const deliveryPath = filePath
+  .refine(stableUrlPath.check, stableUrlPath.message)
+  .describe(filePath.description ?? "Absolute file path on Sirv.");
+
 /** A Sirv folder path. Must be absolute (start with "/"). */
 export const dirPath = z
   .string()

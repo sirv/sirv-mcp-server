@@ -8,14 +8,19 @@ import type { SirvConfig } from "./config.js";
  * a bare alias, a bare host, or a full URL.
  */
 export function normalizeCdnBase(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().replace(/\/+$/, "");
+  const trimmed = value?.trim();
   if (!trimmed) return undefined;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  // Protocol-relative ("//igor.sirv.com") or a bare host with a dot.
-  if (trimmed.startsWith("//")) return `https:${trimmed}`;
-  if (trimmed.includes(".")) return `https://${trimmed}`;
-  // Otherwise it is an account alias.
-  return `https://${trimmed}.sirv.com`;
+  const bare = trimmed.replace(/^(?:https?:)?\/\//i, "");
+  const host = bare.replace(/\/+$/, "");
+  if (!host || /[\s\\/?#@]/.test(host)) return undefined;
+  const scheme = /^http:\/\//i.test(trimmed) ? "http" : "https";
+  const alias = bare === trimmed && !host.includes(".") && !host.includes(":");
+  try {
+    const url = new URL(`${scheme}://${host}${alias ? ".sirv.com" : ""}`);
+    return url.hostname.startsWith(".") || url.hostname.includes("..") ? undefined : url.origin;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Resolve the CDN base (https://<alias>.sirv.com) from config or an override. */
@@ -39,7 +44,9 @@ export async function resolveCdnBase(
   config: Pick<SirvConfig, "accountAlias">,
   override?: string,
 ): Promise<string | undefined> {
-  return cdnBase(config, override) ?? normalizeCdnBase(await client.getCdnUrl());
+  // An invalid explicit override must never silently select another account.
+  if (override !== undefined) return normalizeCdnBase(override);
+  return cdnBase(config) ?? normalizeCdnBase(await client.getCdnUrl());
 }
 
 /** URL-encode each path segment while preserving slashes. */

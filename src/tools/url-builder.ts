@@ -2,44 +2,50 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { READ_ONLY, filePath } from "../schemas.js";
+import { READ_ONLY, deliveryPath, filePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import { buildImageUrl, encodePath, imageParams, resolveCdnBase } from "../url.js";
 import { fail, ok, okUi } from "./result.js";
 
-const PARAM_DOCS: Record<string, string> = {
-  w: "width (px)",
-  h: "height (px)",
-  s: "longest side (px)",
-  thumbnail: "square thumbnail (px)",
-  q: "quality (0-100)",
-  format: "output format",
-  "webp-fallback": "WebP fallback format",
-  "scale.option": "scale mode",
-  cw: "crop width",
-  ch: "crop height",
-  cx: "crop x",
-  cy: "crop y",
-  "crop.type": "smart crop type",
-  grayscale: "grayscale",
-  colortone: "colour tone",
-  brightness: "brightness (-100..100)",
-  contrast: "contrast (-100..100)",
-  saturation: "saturation (-100..100)",
-  hue: "hue (-100..100)",
-  blur: "blur (0-100)",
-  sharpen: "sharpen (0-100)",
-  rotate: "rotation (deg)",
-  flip: "vertical mirror",
-  flop: "horizontal mirror",
-  watermark: "watermark image path",
-  "watermark.position": "watermark position",
-  "watermark.scale.width": "watermark width",
-  "watermark.scale.height": "watermark height",
-  "watermark.opacity": "watermark opacity (%)",
-  "watermark.rotate": "watermark rotation (deg)",
-  profile: "named Sirv profile",
-};
+const PARAM_DOCS = new Map(
+  Object.entries({
+    thumb: "spin poster frame",
+    image: "spin frame count",
+    w: "width (px)",
+    h: "height (px)",
+    s: "longest side (px)",
+    thumbnail: "square thumbnail (px)",
+    q: "quality (0-100)",
+    format: "output format",
+    "webp-fallback": "WebP fallback format",
+    "scale.option": "scale mode",
+    cw: "crop width",
+    ch: "crop height",
+    cx: "crop x",
+    cy: "crop y",
+    "crop.type": "smart crop type",
+    grayscale: "grayscale",
+    colortone: "colour tone",
+    brightness: "brightness (-100..100)",
+    contrast: "contrast (-100..100)",
+    saturation: "saturation (-100..100)",
+    hue: "hue (-100..100)",
+    blur: "blur (0-100)",
+    sharpen: "sharpen (0-100)",
+    rotate: "rotation (deg)",
+    flip: "vertical mirror",
+    flop: "horizontal mirror",
+    watermark: "watermark image path",
+    "watermark.position": "watermark position",
+    "watermark.scale.width": "watermark width",
+    "watermark.scale.height": "watermark height",
+    "watermark.opacity": "watermark opacity (%)",
+    "watermark.rotate": "watermark rotation (deg)",
+    profile: "named Sirv profile",
+  }),
+);
+
+const IGNORED_AVIF = "format=avif ignored";
 
 // The model only sees the text result, so it does not know a widget is showing
 // the image. Asked to "show the preview", ChatGPT answered "Preview is
@@ -82,7 +88,7 @@ SHOWING THE IMAGE: in hosts with inline apps (ChatGPT, Claude) the result is dis
 
 OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}, "preview": "..." }`,
       inputSchema: {
-        file_path: filePath,
+        file_path: deliveryPath,
         // Resize
         width: z.number().int().positive().optional().describe("Target width in px (Sirv 'w')."),
         height: z.number().int().positive().optional().describe("Target height in px (Sirv 'h')."),
@@ -265,7 +271,7 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
 
       const url = buildImageUrl(base, args.file_path, args);
       const query = Object.fromEntries(imageParams(args));
-      const summary = summarize(args);
+      const summary = summarize(query);
       return okUi(
         { url, summary, query, preview: PREVIEW_NOTE },
         {
@@ -299,51 +305,55 @@ EXAMPLE PROMPTS: "Explain https://demo.sirv.com/hero.jpg?w=1920&format=webp&q=80
       },
     },
     async ({ url }) => {
-      try {
-        const parsed = new URL(url);
-        const transforms: Array<{ param: string; value: string; meaning: string }> = [];
-        for (const [param, value] of parsed.searchParams) {
-          transforms.push({ param, value, meaning: PARAM_DOCS[param] ?? "(Sirv parameter)" });
-        }
-        return ok({
-          file: decodeURIComponent(parsed.pathname),
-          host: parsed.host,
-          transforms,
-          summary:
-            transforms.length === 0
-              ? "No transformations - serves the original file."
-              : transforms.map((t) => `${PARAM_DOCS[t.param] ?? t.param}=${t.value}`).join(", "),
-        });
-      } catch (error) {
-        return fail(error);
+      const parsed = new URL(url);
+      if (!["http:", "https:"].includes(parsed.protocol)) {
+        return fail({ code: "INVALID_URL", message: "Use a full HTTP or HTTPS image URL." });
       }
+      let file: string;
+      try {
+        file = decodeURIComponent(parsed.pathname);
+      } catch {
+        return fail({
+          code: "INVALID_URL",
+          message: "The image path has invalid percent encoding. Encode a literal % as %25.",
+        });
+      }
+      const transforms: Array<{ param: string; value: string; meaning: string }> = [];
+      for (const [param, value] of parsed.searchParams) {
+        transforms.push({ param, value, meaning: PARAM_DOCS.get(param) ?? "(Sirv parameter)" });
+      }
+      return ok({
+        file,
+        host: parsed.host,
+        transforms,
+        summary:
+          transforms.length === 0
+            ? "No transformations - serves the original file."
+            : transforms
+                .map(({ param, value }) => {
+                  if (param === "format" && value === "avif") return IGNORED_AVIF;
+                  const label = PARAM_DOCS.get(param) ?? param;
+                  return value ? `${label}=${value}` : label;
+                })
+                .join(", "),
+      });
     },
   );
 }
 
-function summarize(a: {
-  width?: number;
-  height?: number;
-  thumbnail?: number;
-  longest?: number;
-  format?: string;
-  quality?: number;
-  scale_mode?: string;
-  grayscale?: boolean;
-  colortone?: string;
-  watermark?: unknown;
-}): string {
+// Read back the effective parameters, including any overrides from extra_params.
+function summarize(query: Record<string, string>): string {
   const parts: string[] = [];
-  if (a.width || a.height) parts.push(`${a.width ?? "auto"}x${a.height ?? "auto"}`);
-  else if (a.thumbnail) parts.push(`${a.thumbnail}px thumbnail`);
-  else if (a.longest) parts.push(`longest ${a.longest}px`);
-  if (a.format) parts.push(a.format.toUpperCase());
-  if (a.quality) parts.push(`q=${a.quality}`);
-  if (a.scale_mode) parts.push(a.scale_mode);
-  if (a.grayscale) parts.push("grayscale");
-  if (a.colortone) parts.push(a.colortone);
-  if (a.watermark) parts.push("watermarked");
-  return parts.length ? parts.join(", ") : "original";
+  if (query.w || query.h) parts.push(`${query.w ?? "auto"}x${query.h ?? "auto"}`);
+  if (query.thumbnail) parts.push(`${query.thumbnail}px thumbnail`);
+  if (query.s) parts.push(`longest ${query.s}px`);
+  if (query.format) parts.push(query.format === "avif" ? IGNORED_AVIF : query.format.toUpperCase());
+  if (query.q !== undefined) parts.push(`q=${query.q}`);
+  if (query["scale.option"]) parts.push(query["scale.option"]);
+  if (query.grayscale === "true") parts.push("grayscale");
+  if (query.colortone) parts.push(query.colortone);
+  if (query.watermark) parts.push("watermarked");
+  return parts.length ? parts.join(", ") : Object.keys(query).length ? "transformed" : "original";
 }
 
 /** An error to return if the file is definitely not on the connected account. */

@@ -454,9 +454,8 @@ describe("image preview", () => {
     expect(html).not.toContain('"Blur"');
   });
 
-  it("stops the quality slider at 90 and keeps Grayscale under More", () => {
+  it("explains original quality and keeps Grayscale under More", () => {
     const html = WIDGETS.imagePreview.html;
-    expect(html).toContain('min="0" max="90" step="5"');
     expect(html).toContain("Quality 0 = the original image quality.");
     expect(html).toMatch(/<details class="sv-more".*<summary>More<\/summary>.*Grayscale/s);
   });

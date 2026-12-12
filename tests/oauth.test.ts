@@ -1,7 +1,7 @@
-import { mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { ConfigError } from "../src/config.js";
 import { renderConsentPage } from "../src/oauth/consent.js";
 import { createSealer, randomId } from "../src/oauth/crypto.js";
@@ -19,10 +19,23 @@ describe("credential sealing", () => {
   });
 
   it("never leaves the secret readable in the sealed blob", () => {
-    const sealed = createSealer(SECRET).seal({ clientId: "abc", clientSecret: "s3cret" });
-    expect(sealed).not.toContain("s3cret");
-    expect(sealed).not.toContain("abc");
+    const sealed = createSealer(SECRET).seal({
+      clientId: "synthetic-client-id",
+      clientSecret: "test-secret-never-plaintext",
+    });
+    expect(sealed).not.toContain("test-secret-never-plaintext");
+    expect(sealed).not.toContain("synthetic-client-id");
     expect(sealed.startsWith("v1.")).toBe(true);
+  });
+
+  it("opens a v1 credential saved before this release patch", () => {
+    // Fixed synthetic example from 0.8.16. A new seal/unseal round trip cannot catch key derivation drift.
+    const old =
+      "v1.XLZPMzjg86ATQKjO.cuvzr8ViYT6OGqifVQ5PvQ.rjRg6UdKSG8L1DnJ108r5J8lx72WWSYKn5xDSP1F2W2_MPa9Pa97zfqpsC8L3k_hfJN9vzxX_Q5Ayg";
+    expect(createSealer(SECRET).unseal(old)).toEqual({
+      clientId: "old-client",
+      clientSecret: "example-only-ä",
+    });
   });
 
   it("rejects a blob sealed under a different secret", () => {
@@ -45,6 +58,11 @@ describe("credential sealing", () => {
     const sealer = createSealer(SECRET);
     expect(() => sealer.unseal("not-a-blob")).toThrow(/malformed/i);
     expect(() => sealer.unseal("v2.a.b.c")).toThrow(/malformed/i);
+  });
+
+  it("accepts the documented minimum deployment secret length", () => {
+    expect(() => createSealer("q".repeat(32))).not.toThrow();
+    expect(() => createSealer("q".repeat(31))).toThrow(/32/);
   });
 
   it("refuses a weak deployment secret", () => {
@@ -205,6 +223,7 @@ describe("persistent store", () => {
   // disconnects every user.
   const dir = mkdtempSync(join(tmpdir(), "sirv-oauth-"));
   const file = join(dir, "state.json");
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   const grant = {
     clientId: "client-1",
@@ -213,6 +232,60 @@ describe("persistent store", () => {
     grantId: "grant-1",
     expiresAt: Date.now() + 60_000,
   };
+
+  it("recovers codes once, drops pending forms and preserves revocations across restarts", async () => {
+    const path = join(dir, "restart.json");
+    const store = new FileOAuthStore(path);
+    const request = {
+      clientId: grant.clientId,
+      redirectUri: "https://example.org/cb",
+      codeChallenge: "challenge",
+      expiresAt: grant.expiresAt,
+    };
+    const code = { ...request, sealedCredentials: grant.sealedCredentials, scopes: grant.scopes };
+    await store.savePending("consent", request);
+    await store.savePending("other", request);
+    expect(await store.takePending("other")).toEqual(request);
+    expect(await store.takePending("other")).toBeUndefined();
+    await store.saveCode("code", code);
+    await store.saveAccessToken("access", grant);
+    await store.saveRefreshToken("refresh", grant);
+    await store.saveAccessToken("other", { ...grant, grantId: "other" });
+    await expect.poll(() => readFileSync(path, "utf8")).toContain("challenge");
+    const reopened = new FileOAuthStore(path);
+    expect(await reopened.takePending("consent")).toBeUndefined();
+    expect(await reopened.peekCode("code")).toEqual(code);
+    expect(await reopened.takeCode("code")).toEqual(code);
+    expect(await reopened.takeCode("code")).toBeUndefined();
+    await reopened.revokeGrant(grant.grantId);
+    await expect.poll(() => readFileSync(path, "utf8")).not.toContain("challenge");
+    const last = new FileOAuthStore(path);
+    expect(await last.peekCode("code")).toBeUndefined();
+    expect(await last.getAccessToken("access")).toBeUndefined();
+    expect(await last.getRefreshToken("refresh")).toBeUndefined();
+    expect(await last.getAccessToken("other")).toMatchObject({ grantId: "other" });
+  });
+
+  it("discards the whole snapshot if a later collection is unreadable", async () => {
+    const bad = join(dir, "incomplete.json");
+    writeFileSync(
+      bad,
+      JSON.stringify({
+        version: 1,
+        clients: [["old", { client_id: "old" }]],
+        codes: [
+          ["code", { ...grant, codeChallenge: "challenge", redirectUri: "https://example.org/cb" }],
+        ],
+        accessTokens: [["access", grant]],
+        refreshTokens: [["refresh", grant], null],
+      }),
+    );
+    const store = new FileOAuthStore(bad);
+    expect(await store.getClient("old")).toBeUndefined();
+    expect(await store.peekCode("code")).toBeUndefined();
+    expect(await store.getRefreshToken("refresh")).toBeUndefined();
+    expect(await store.getAccessToken("access")).toBeUndefined();
+  });
 
   it("reloads clients and tokens from disk", async () => {
     const first = new FileOAuthStore(file, 10_000);
@@ -275,4 +348,37 @@ describe("JWT secret on the connect screen", () => {
     expect(html).toContain('href="https://app.sirv.com/settings/api"');
     expect(html).toContain("Settings &rarr; API access");
   });
+});
+
+it("diagnoses invalid HTTP authorization settings before startup", () => {
+  expect(() => loadAuthConfig({ SIRV_MCP_AUTH_MODE: "invalid" })).toThrow(/unknown/i);
+  for (const url of ["no URL", "ftp://localhost"]) {
+    expect(() =>
+      loadAuthConfig({
+        SIRV_MCP_AUTH_MODE: "oauth",
+        SIRV_MCP_PUBLIC_URL: url,
+        SIRV_MCP_TOKEN_SECRET: SECRET,
+      }),
+    ).toThrow(/SIRV_MCP_PUBLIC_URL/);
+  }
+});
+
+it("normalizes deployment settings and names a missing issuer", () => {
+  const env = { SIRV_MCP_AUTH_MODE: " OAUTH ", SIRV_MCP_TOKEN_SECRET: ` ${SECRET} ` };
+  expect(() => loadAuthConfig({ ...env, SIRV_MCP_PUBLIC_URL: " " })).toThrow(
+    /requires SIRV_MCP_PUBLIC_URL/,
+  );
+  expect(
+    loadAuthConfig({ ...env, SIRV_MCP_PUBLIC_URL: " https://example.org " })?.tokenSecret,
+  ).toBe(SECRET);
+  expect(defaultStatePath({ SIRV_MCP_STATE_DIR: "   " })).toBeUndefined();
+});
+
+it("preserves client names and field values as escaped text and leaves optional inputs blank", () => {
+  const options = { pendingId: "first", clientName: `A&B <"Sam's">`, action: "/consent" };
+  const page = renderConsentPage(options);
+  expect(page).toContain("<strong>A&amp;B &lt;&quot;Sam&#39;s&quot;&gt;</strong>");
+  expect(page).toContain('name="client_id" value=""');
+  expect(page).toContain('name="account_alias" value=""');
+  expect(page).toMatch(/media library\.<\/p>\s*<form/);
 });

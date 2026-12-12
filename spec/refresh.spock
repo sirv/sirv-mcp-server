@@ -1,0 +1,55 @@
+// Two calls use one expired bearer. The second 401 can arrive before or
+// after the replacement is available. No expiry of the replacement here.
+const CHECK_TOKEN: Bool;
+
+struct State {
+    denied: Nat,
+    issued: Nat,
+    pending: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { denied: 0, issued: 1, pending: false }
+    }
+
+    action reject_original(self) -> State {
+        require self.denied < 2;
+        Self {
+            ..self,
+            denied: self.denied + 1,
+            pending: !CHECK_TOKEN || self.issued == 1,
+        }
+    }
+
+    action refresh(self) -> State {
+        require self.pending;
+        Self {
+            ..self,
+            issued: self.issued + 1,
+            pending: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.reject_original(), self.refresh() }
+    }
+
+    fn one_refresh(self) -> Bool {
+        self.issued <= 2
+    }
+}
+
+model current {
+    const CHECK_TOKEN = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::one_refresh];
+    deadlock = false;
+}
+
+model unconditional {
+    ..current;
+    const CHECK_TOKEN = false;
+    expect = invariant(State::one_refresh);
+}

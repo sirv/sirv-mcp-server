@@ -2,7 +2,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CONVERSION_TIMEOUT_MS, SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { ADDITIVE, DESTRUCTIVE, READ_ONLY, dirPath, filePath } from "../schemas.js";
+import {
+  ADDITIVE,
+  DESTRUCTIVE,
+  READ_ONLY,
+  deliveryPath,
+  dirPath,
+  filePath,
+  stableUrlPath,
+} from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import {
   encodePath,
@@ -33,18 +41,32 @@ async function fetchImageBlock(
 ): Promise<{ type: "image"; data: string; mimeType: string } | undefined> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) return undefined;
+    const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+    if (
+      !res.ok ||
+      !mimeType?.startsWith("image/") ||
+      Number(res.headers.get("content-length")) > budget
+    ) {
+      await res.body?.cancel();
+      return undefined;
+    }
     const bytes = Buffer.from(await res.arrayBuffer());
-    if (bytes.byteLength > budget) return undefined;
+    if (!bytes.byteLength || bytes.byteLength > budget) return undefined;
     return {
       type: "image",
       data: bytes.toString("base64"),
-      mimeType: res.headers.get("content-type")?.split(";")[0] ?? "image/gif",
+      mimeType,
     };
   } catch {
     return undefined;
   }
 }
+
+const OUTPUT_UNCONFIRMED = {
+  code: "OUTPUT_UNCONFIRMED",
+  message: "Sirv returned no output filename. The operation may have completed.",
+  hint: "Check the output folder before retrying to avoid replacing an existing file.",
+};
 
 export function registerSpinVideoTools(
   server: McpServer,
@@ -81,11 +103,12 @@ EXAMPLE PROMPTS: "Convert /videos/turntable.mp4 to a 360 spin with 48 frames."`,
       if (end !== undefined) options.end = end;
       if (frames !== undefined) options.frames = frames;
       try {
-        const result = await client.request("/files/video2spin", {
+        const result = await client.request<{ filename?: string }>("/files/video2spin", {
           method: "POST",
           body: { filename, ...(Object.keys(options).length ? { options } : {}) },
           timeoutMs: CONVERSION_TIMEOUT_MS,
         });
+        if (!result?.filename) return fail(OUTPUT_UNCONFIRMED);
         return ok(result);
       } catch (error) {
         return fail(error);
@@ -188,20 +211,25 @@ EXAMPLE PROMPTS: "Convert /spins/sku-1234.spin into a 1280x720 video with 2 loop
           body: { filename, options },
           timeoutMs: CONVERSION_TIMEOUT_MS,
         });
-        const real = await videoFacts(client, result?.filename);
-        const placed = await settleOutput(client, result?.filename, plan, overwrite === true);
-        const base = placed.path ? (cdn ?? (await resolveCdnBase(client, config))) : undefined;
+        if (!result?.filename) return fail(OUTPUT_UNCONFIRMED);
+        const real = await videoFacts(client, result.filename);
+        const placed = await settleOutput(client, result.filename, plan, overwrite === true);
+        const replaced = taken.filter((path) => path === result.filename || path === placed.path);
+        const base = cdn ?? (await resolveCdnBase(client, config));
         const notes = [
           fitted && frame ? sizeNote(frame, asked, fitted) : undefined,
+          !real.width || !real.height
+            ? "Video dimensions are not available yet. Check the file metadata before relying on its name."
+            : undefined,
           placed.note,
         ].filter(Boolean);
         return ok({
           filename: placed.path,
           spin: filename,
-          url: placed.path && base ? `${base}${encodePath(placed.path)}` : undefined,
+          url: base ? `${base}${encodePath(placed.path)}` : undefined,
           ...real,
           ...(placed.moved !== undefined ? { moved: placed.moved } : {}),
-          ...(taken.length ? { replaced: taken } : {}),
+          ...(replaced.length ? { replaced } : {}),
           ...(notes.length ? { note: notes.join(" ") } : {}),
         });
       } catch (error) {
@@ -234,6 +262,7 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
         filename: z
           .string()
           .min(1)
+          .refine(stableUrlPath.check, stableUrlPath.message)
           .refine((p) => p.startsWith("/") || /^https?:\/\//i.test(p), {
             message:
               "Give the spin's path starting with '/' (e.g. /spins/shoe.spin) or its full Sirv URL.",
@@ -311,9 +340,8 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
       let inlineImage: Awaited<ReturnType<typeof fetchImageBlock>>;
       let inlineNote = "";
       if (inline_preview !== false) {
-        for (const candidate of INLINE_WIDTH_LADDER.filter((w) => w <= previewWidth).concat(
-          INLINE_WIDTH_LADDER[INLINE_WIDTH_LADDER.length - 1] as number,
-        )) {
+        const widths = [previewWidth, ...INLINE_WIDTH_LADDER.filter((w) => w < previewWidth)];
+        for (const candidate of widths) {
           inlineImage = await fetchImageBlock(spinPreviewUrl(src, candidate), MAX_INLINE_BYTES);
           if (inlineImage) {
             inlineNote = ` The rotation is attached as an image at ${candidate}px - show it to the user as-is, do not re-embed it by URL.`;
@@ -367,7 +395,7 @@ PARAMETER NOTES: Use extra_params for any Sirv video option not covered here (th
 
 EXAMPLE PROMPTS: "Build a 1280-wide WebM URL for /videos/demo.mp4."`,
       inputSchema: {
-        file_path: filePath.describe("Path to the video on Sirv."),
+        file_path: deliveryPath.describe("Path to the video on Sirv."),
         width: z.number().int().positive().optional(),
         height: z.number().int().positive().optional(),
         format: z.enum(["mp4", "webm"]).optional().describe("Container/codec to deliver."),
@@ -485,22 +513,22 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
           body,
           timeoutMs: CONVERSION_TIMEOUT_MS,
         });
+        if (!result?.filename) return fail(OUTPUT_UNCONFIRMED);
         // Sirv answers with where it saved the ZIP in the account, not a link.
         // Any file in the account is served from its CDN domain, so that is
         // the download URL.
-        const placed = await settleOutput(client, result?.filename, plan, overwrite === true);
+        const placed = await settleOutput(client, result.filename, plan, overwrite === true);
         const zip = placed.path;
-        const base = zip ? await resolveCdnBase(client, config) : undefined;
+        const replaced = taken.filter((path) => path === result.filename || path === zip);
+        const base = await resolveCdnBase(client, config);
         return ok({
           marketplace,
           spin: filename,
           zip,
-          url: zip && base ? `${base}${encodePath(zip)}` : undefined,
+          url: base ? `${base}${encodePath(zip)}` : undefined,
           ...(placed.moved !== undefined ? { moved: placed.moved } : {}),
-          ...(taken.length ? { replaced: taken } : {}),
-          note: zip
-            ? `${placed.note ? `${placed.note} ` : ""}The ZIP is saved at ${zip} and stays there until deleted; 'url' is its download link.`
-            : "Sirv did not report where it saved the ZIP.",
+          ...(replaced.length ? { replaced } : {}),
+          note: `${placed.note ? `${placed.note} ` : ""}The ZIP is saved at ${zip} and stays there until deleted.`,
         });
       } catch (error) {
         if (error instanceof SirvApiError && error.payload.code === "TIMEOUT") {
@@ -646,9 +674,8 @@ function sizeNote(frame: Size, asked: Partial<Size>, fitted: Size): string | und
 /** What Sirv reports about the finished video: its real size and length. */
 async function videoFacts(
   client: SirvClient,
-  video: string | undefined,
+  video: string,
 ): Promise<{ width?: number; height?: number; duration?: number }> {
-  if (!video) return {};
   try {
     const stat = await client.request<{ meta?: Record<string, unknown> }>("/files/stat", {
       query: { filename: video },
@@ -759,17 +786,15 @@ function outputExists(what: "video" | "ZIP", plan: OutputPlan, taken: string[]) 
  */
 async function settleOutput(
   client: SirvClient,
-  created: string | undefined,
+  created: string,
   plan: OutputPlan,
   overwrite: boolean,
-): Promise<{ path: string | undefined; moved?: boolean; note?: string }> {
-  if (!created) return { path: created };
+): Promise<{ path: string; moved?: boolean; note?: string }> {
   const target = finalPath(plan, created);
   if (target === created) return { path: created };
   try {
-    // Sirv did not use the name that was checked beforehand, so this target
-    // has not been looked at yet.
-    if (!overwrite && created !== plan.sirvPath && (await pathExists(client, target))) {
+    // A file may have appeared while Sirv was rendering or exporting.
+    if (!overwrite && (await pathExists(client, target))) {
       return {
         path: created,
         moved: false,

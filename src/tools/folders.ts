@@ -10,7 +10,7 @@ import {
   confirmationRequired,
   dirPath,
 } from "../schemas.js";
-import { fail, ok } from "./result.js";
+import { errorPayload, fail, ok } from "./result.js";
 
 export function registerFolderTools(server: McpServer, client: SirvClient): void {
   server.registerTool(
@@ -98,18 +98,24 @@ EXAMPLE PROMPTS: "Turn on spin scanning for /products/raw.", "Show the folder op
       if (name_spins_after_folder !== undefined)
         body.nameSpinsAfterFolder = name_spins_after_folder;
       if (allow_listing !== undefined) body.allowListing = allow_listing;
-      try {
-        if (Object.keys(body).length > 0) {
+      const updated = Object.keys(body);
+      if (updated.length) {
+        try {
           await client.request("/files/options", {
             method: "POST",
             query: { filename: dirname },
             body,
           });
+        } catch (error) {
+          return fail(error);
         }
+      }
+      try {
         const options = await client.request("/files/options", { query: { filename: dirname } });
-        return ok({ dirname, updated: Object.keys(body), options });
+        return ok({ dirname, updated, options });
       } catch (error) {
-        return fail(error);
+        if (!updated.length) return fail(error);
+        return ok({ dirname, updated, optionsError: errorPayload(error) });
       }
     },
   );
@@ -122,7 +128,7 @@ const DELETE_POLLS = 8;
 const DELETE_POLL_MS = 2000;
 
 interface BatchDeleteJob {
-  progress?: number;
+  progress: number;
   result?: { skipped?: string[]; notfound?: number; deleted?: { files?: number; dirs?: number } };
 }
 
@@ -173,19 +179,36 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
   const where = account ? ` on the Sirv account "${account}"` : "";
   const exists = async () => {
     try {
-      return await client.request<{ isDirectory?: boolean }>("/files/stat", {
+      const entry = await client.request<{ isDirectory?: boolean }>("/files/stat", {
         query: { filename: dirname },
       });
+      if (typeof entry?.isDirectory !== "boolean") {
+        throw new SirvApiError(502, {
+          code: "FOLDER_STATUS_UNKNOWN",
+          message: "Sirv did not return a file or folder status.",
+        });
+      }
+      return entry;
     } catch (error) {
       if (error instanceof SirvApiError && error.status === 404) return undefined;
       throw error;
     }
   };
   const isEmpty = async () => {
-    const listing = await client.request<{ contents?: unknown[] }>("/files/readdir", {
-      query: { dirname },
-    });
-    return (listing?.contents?.length ?? 0) === 0;
+    const listing = await client.request<{ contents?: unknown[]; continuation?: string }>(
+      "/files/readdir",
+      {
+        query: { dirname },
+      },
+    );
+    if (!Array.isArray(listing?.contents) || (!listing.contents.length && listing.continuation)) {
+      throw new SirvApiError(502, {
+        code: "FOLDER_LISTING_INCOMPLETE",
+        message:
+          "Sirv did not confirm whether this folder is empty. Check its contents before retrying.",
+      });
+    }
+    return listing.contents.length === 0;
   };
   const removeEmpty = () =>
     client.request("/files/delete", { method: "POST", query: { filename: dirname } });
@@ -206,10 +229,36 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
     });
   }
 
+  // Only a 404 proves absence. After a write, distinguish a failed check
+  // from a failed operation so the caller does not repeat it blindly.
+  const verify = async (afterBatch: boolean) => {
+    try {
+      let current = await exists();
+      if (afterBatch && current?.isDirectory && (await isEmpty())) {
+        await removeEmpty();
+        current = await exists();
+      }
+      if (!current) return { success: true, verifiedGone: true, deleted: dirname };
+      return {
+        success: false,
+        verifiedGone: false,
+        note: current.isDirectory
+          ? `The folder ${dirname} still exists${where}.`
+          : `A file now exists at ${dirname}${where}. It was left in place.`,
+      };
+    } catch (error) {
+      return {
+        success: false,
+        verifiedGone: false,
+        verificationError: errorPayload(error),
+        note: `Could not verify deletion of ${dirname}${where}. Check the folder before retrying.`,
+      };
+    }
+  };
+
   if (await isEmpty()) {
     await removeEmpty();
-    const verifiedGone = !(await exists());
-    return { success: verifiedGone, account, deleted: dirname, filesDeleted: 0, verifiedGone };
+    return { account, filesDeleted: 0, ...(await verify(false)) };
   }
 
   let job: { id?: string };
@@ -239,42 +288,64 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
     throw error;
   }
 
-  let status: BatchDeleteJob = {};
-  for (let poll = 0; poll < DELETE_POLLS; poll++) {
-    status = await client.request<BatchDeleteJob>("/files/batch/delete", {
+  if (typeof job?.id !== "string" || !job.id.trim()) {
+    throw new SirvApiError(502, {
+      code: "MISSING_JOB_ID",
+      message: "Sirv did not return a delete job ID. Check the folder before retrying.",
+    });
+  }
+  const poll = async () => {
+    const status = await client.request<BatchDeleteJob>("/files/batch/delete", {
       query: { id: job.id },
     });
-    if ((status.progress ?? 0) >= 100) break;
-    await sleep(DELETE_POLL_MS);
+    if (!Number.isFinite(status?.progress) || status.progress < 0 || status.progress > 100) {
+      throw new SirvApiError(502, {
+        code: "INVALID_JOB_STATUS",
+        message: "Sirv did not return valid deletion progress.",
+      });
+    }
+    return status;
+  };
+  let status: BatchDeleteJob;
+  try {
+    status = await poll();
+    for (let i = 1; i < DELETE_POLLS && status.progress < 100; i++) {
+      await sleep(DELETE_POLL_MS);
+      status = await poll();
+    }
+  } catch (error) {
+    return {
+      account,
+      jobId: job.id,
+      success: false,
+      verifiedGone: false,
+      status: "unknown",
+      verificationError: errorPayload(error),
+      note: `Sirv accepted the deletion of ${dirname}${where}, but its status is unknown. Check the folder before retrying.`,
+    };
   }
 
   const outcome = {
     account,
+    jobId: job.id,
     filesDeleted: status.result?.deleted?.files,
     foldersDeleted: status.result?.deleted?.dirs,
     skipped: status.result?.skipped?.length ? status.result.skipped : undefined,
   };
-  if ((status.progress ?? 0) < 100) {
+  if (status.progress < 100) {
     return {
       success: false,
       status: "in_progress",
       ...outcome,
-      progress: status.progress ?? 0,
+      progress: status.progress,
       note: `Sirv is still deleting ${dirname}${where}; it is not confirmed deleted yet. sirv_list_folder shows whether it has gone.`,
     };
   }
 
-  // The job empties the tree; make sure the folder itself went with it.
-  if ((await exists()) && (await isEmpty())) await removeEmpty();
-  const verifiedGone = !(await exists());
+  const verification = await verify(true);
   return {
-    success: verifiedGone,
     ...outcome,
-    deleted: verifiedGone ? dirname : undefined,
-    verifiedGone,
-    recovery: verifiedGone ? TRASH_NOTE : undefined,
-    note: verifiedGone
-      ? undefined
-      : `The delete job finished but ${dirname} still exists${where}. Some items were not removed; see 'skipped'.`,
+    ...verification,
+    recovery: verification.verifiedGone ? TRASH_NOTE : undefined,
   };
 }
