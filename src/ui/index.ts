@@ -105,7 +105,11 @@ export function widgetMeta(key: WidgetKey): Record<string, unknown> | undefined 
  * own key for the same thing, so both spellings are emitted.
  */
 const CSP_FIELDS = {
-  connectDomains: [] as string[],
+  // The spin viewer (sirv.js) reads the spin's frame list from the account
+  // domain with fetch. Claude's sandbox maps this list to connect-src and
+  // blocked those requests while it was empty; the viewer only came up through
+  // its slower fallback.
+  connectDomains: CSP_DOMAINS,
   resourceDomains: CSP_DOMAINS,
   frameDomains: [] as string[],
   baseUriDomains: [] as string[],
@@ -123,7 +127,7 @@ export const WIDGET_RESOURCE_META: Record<string, unknown> = {
   },
   "openai/widgetPrefersBorder": true,
   // ...and the OpenAI key uses snake_case for the same thing.
-  "openai/widgetCSP": { connect_domains: [], resource_domains: CSP_DOMAINS },
+  "openai/widgetCSP": { connect_domains: CSP_DOMAINS, resource_domains: CSP_DOMAINS },
 };
 
 /** Register every widget as a readable MCP resource. */

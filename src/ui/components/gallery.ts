@@ -1,7 +1,8 @@
 import { widgetHtml } from "../shared.js";
 
 /**
- * Asset grid for sirv_search_files and sirv_list_folder. Thumbnails come
+ * Asset browser for sirv_search_files and sirv_list_folder, switchable between
+ * a thumbnail grid and a plain list of names and sizes. Thumbnails come
  * straight from the account's CDN with ?thumbnail=, so the widget never needs
  * the API or a proxy - the images are already public URLs.
  */
@@ -28,18 +29,37 @@ export const GALLERY_HTML = widgetHtml({
   overflow-wrap:anywhere; }
 .sv-dim { display:block; margin-top:3px; color:var(--sv-muted); font-size:11px; }
 .sv-more { margin:12px 0 0; text-align:center; }
+.sv-views { margin-left:auto; display:inline-flex; border:1px solid var(--sv-line);
+  border-radius:8px; overflow:hidden; }
+.sv-view { padding:4px 11px; border:0; background:transparent; font:inherit; font-size:12px;
+  font-weight:600; color:var(--sv-muted); cursor:pointer; }
+.sv-view + .sv-view { border-left:1px solid var(--sv-line); }
+.sv-view[aria-pressed="true"] { background:var(--sv-chip); color:var(--sv-fg); }
+.sv-view:focus-visible { outline:2px solid var(--sv-accent); outline-offset:-2px; }
+.sv-list { border:1px solid var(--sv-line); border-radius:var(--sv-radius); overflow:hidden;
+  background:var(--sv-card); }
+.sv-row { display:flex; align-items:center; gap:10px; width:100%; padding:7px 10px; border:0;
+  border-top:1px solid var(--sv-line); background:transparent; font:inherit; color:inherit;
+  text-align:left; cursor:pointer; }
+.sv-row:first-child { border-top:0; }
+.sv-row:hover { background:var(--sv-chip); }
+.sv-row:focus-visible { outline:2px solid var(--sv-accent); outline-offset:-2px; }
+.sv-rkind { flex:none; width:40px; font-size:10px; font-weight:700; letter-spacing:.05em;
+  color:var(--sv-muted); display:flex; align-items:center; }
+.sv-rkind .sv-folder { width:18px; }
+/* min-width:0 so a long name truncates instead of pushing the size off-screen. */
+.sv-rname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:13px; }
+.sv-rcol { flex:none; width:72px; text-align:right; color:var(--sv-muted); font-size:12px;
+  font-variant-numeric:tabular-nums; }
+.sv-rdate { width:88px; }
+@media (max-width:440px) { .sv-rdate { display:none; } }
 `,
   body: '<div id="sv-out"></div>',
   js: `
 var SV_FOLDER_SVG = '<svg class="sv-folder" viewBox="0 0 72 64" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
   '<path d="M34.5 3C37 5 37 6 43 6H59C65 6 68 6 70 8C72 10 72 13 72 19V51C72 57 72 60 70 62C68 64 65 64 59 64H13C7 64 4 64 2 62C1.19209e-07 60 0 57 0 51V13C0 7 1.19209e-07 4 2 2C4 0 6.71461 0 13 0H24C30 0 32 1 34.5 3Z" fill="currentColor"></path></svg>';
 
-function svBytes(n) {
-  if (typeof n !== "number" || !isFinite(n) || n < 0) return "";
-  var u = ["B","KB","MB","GB","TB"], i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i];
-}
 function svEncodePath(p) {
   return String(p).split("/").map(encodeURIComponent).join("/");
 }
@@ -63,26 +83,22 @@ function svExt(name) {
   return m ? m[1].toUpperCase() : "FILE";
 }
 
-function svRenderGallery(data) {
-  var root = document.getElementById("sv-out");
-  if (!data || !Array.isArray(data.items) || data.items.length === 0) {
-    root.innerHTML = '<div class="sv-empty">No matching files.</div>';
-    return;
-  }
+var svView = null;
+function svGalleryView() {
+  return (svView || svState().view) === "list" ? "list" : "grid";
+}
+function svViewButton(view, label, current) {
+  return '<button class="sv-view" type="button" data-view="' + view + '" aria-pressed="' +
+    (view === current) + '">' + label + "</button>";
+}
+function svDate(value) {
+  var d = value ? new Date(isNaN(Number(value)) ? value : Number(value)) : null;
+  return d && !isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : "";
+}
 
-  var base = data.cdnBase || "";
-  var head = data.source === "folder"
-    ? 'Contents of <span class="sv-mono">' + svEsc(data.dirname || "/") + "</span>"
-    : "Search results";
-  var counts = data.total && data.total > data.items.length
-    ? data.items.length + " of " + data.total
-    : String(data.items.length);
-
-  var html = '<div class="sv-head"><h2 class="sv-title">' + head + "</h2>" +
-    '<span class="sv-chip">' + svEsc(counts) + "</span></div>";
-
-  html += '<div class="sv-grid">';
-  data.items.forEach(function (item, index) {
+function svGridHtml(items, base) {
+  var html = '<div class="sv-grid">';
+  items.forEach(function (item, index) {
     var thumb;
     var thumbUrl = base ? svThumbUrl(base, item) : null;
     if (item.isDirectory) {
@@ -103,7 +119,46 @@ function svRenderGallery(data) {
       '<span class="sv-meta"><span class="sv-name">' + svEsc(item.name) + "</span>" +
       '<span class="sv-dim">' + svEsc(sub) + "</span></span></button>";
   });
-  html += "</div>";
+  return html + "</div>";
+}
+
+// Names and sizes only, no images: for scanning or copying a folder's contents.
+function svListHtml(items) {
+  var html = '<div class="sv-list">';
+  items.forEach(function (item, index) {
+    html += '<button class="sv-row" type="button" data-index="' + index +
+      '" title="' + svEsc(item.path) + '">' +
+      '<span class="sv-rkind">' + (item.isDirectory ? SV_FOLDER_SVG : svEsc(svExt(item.name))) + "</span>" +
+      '<span class="sv-rname">' + svEsc(item.name) + "</span>" +
+      '<span class="sv-rcol sv-rdate">' + svEsc(svDate(item.mtime)) + "</span>" +
+      '<span class="sv-rcol">' + svEsc(item.isDirectory ? "folder" : svBytes(item.size)) + "</span></button>";
+  });
+  return html + "</div>";
+}
+
+function svRenderGallery(data) {
+  var root = document.getElementById("sv-out");
+  if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+    root.innerHTML = '<div class="sv-empty">No matching files.</div>';
+    return;
+  }
+
+  var base = data.cdnBase || "";
+  var head = data.source === "folder"
+    ? 'Contents of <span class="sv-mono">' + svEsc(data.dirname || "/") + "</span>"
+    : "Search results";
+  var counts = data.total && data.total > data.items.length
+    ? data.items.length + " of " + data.total
+    : String(data.items.length);
+
+  var view = svGalleryView();
+  var html = '<div class="sv-head"><h2 class="sv-title">' + head + "</h2>" +
+    '<span class="sv-chip">' + svEsc(counts) + "</span>" +
+    '<span class="sv-views" role="group" aria-label="View">' +
+      svViewButton("grid", "Grid", view) + svViewButton("list", "List", view) +
+    "</span></div>";
+
+  html += view === "list" ? svListHtml(data.items) : svGridHtml(data.items, base);
 
   if (data.continuation) {
     html += '<div class="sv-more"><button class="sv-btn" id="sv-next" type="button">' +
@@ -112,11 +167,23 @@ function svRenderGallery(data) {
 
   root.innerHTML = html;
 
-  root.querySelectorAll(".sv-tile").forEach(function (el) {
+  root.querySelectorAll(".sv-view").forEach(function (el) {
+    el.addEventListener("click", function () {
+      var next = el.getAttribute("data-view");
+      if (next === svGalleryView()) return;
+      svView = next;
+      // Remembered by hosts that keep widget state; the local variable covers
+      // the ones that do not.
+      svSetState(Object.assign({}, svState(), { view: next }));
+      svRenderGallery(data);
+    });
+  });
+
+  root.querySelectorAll("[data-index]").forEach(function (el) {
     el.addEventListener("click", function () {
       var item = data.items[Number(el.getAttribute("data-index"))];
       if (!item) return;
-      svSetState({ selected: item.path });
+      svSetState(Object.assign({}, svState(), { selected: item.path }));
       svSay(item.isDirectory
         ? "List the contents of " + item.path
         : "Show me the details for " + item.path);

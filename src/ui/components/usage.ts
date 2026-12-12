@@ -23,12 +23,8 @@ export const USAGE_HTML = widgetHtml({
 `,
   body: '<div id="sv-out"></div>',
   js: `
-function svBytes(n) {
-  if (typeof n !== "number" || !isFinite(n) || n < 0) return "n/a";
-  var u = ["B","KB","MB","GB","TB","PB"], i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return (n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)) + " " + u[i];
-}
+/** A size for the cards; "n/a" when Sirv did not report one. */
+function svUsageBytes(n) { return svBytes(n) || "n/a"; }
 
 function svDonut(fraction) {
   var r = 30, c = 2 * Math.PI * r;
@@ -75,7 +71,7 @@ function svRenderUsage(data) {
     var s = data.storage;
     var frac = s.total ? s.used / s.total : 0;
     html += '<div class="sv-card"><div class="sv-cardhead">Storage</div><div class="sv-donut">' +
-      svDonut(frac) + "<div><div class=\\"sv-big\\">" + svEsc(svBytes(s.used)) + "</div>" +
+      svDonut(frac) + "<div><div class=\\"sv-big\\">" + svEsc(svUsageBytes(s.used)) + "</div>" +
       '<div class="sv-note">' +
         (s.total ? "of " + svBytes(s.total) + " (" + Math.round(frac * 100) + "%)" : "used") +
       "</div>" +
@@ -86,9 +82,11 @@ function svRenderUsage(data) {
   if (data.transfer) {
     var t = data.transfer;
     html += '<div class="sv-card"><div class="sv-cardhead">Data transfer</div>' +
-      '<div class="sv-big">' + svEsc(svBytes(t.total)) + "</div>" +
+      '<div class="sv-big">' + svEsc(svUsageBytes(t.total)) + "</div>" +
       '<div class="sv-note">' + svEsc(t.from || "") +
         (t.to ? " &rarr; " + svEsc(t.to) : "") + "</div>" +
+      (typeof t.requests === "number"
+        ? '<div class="sv-note">' + t.requests.toLocaleString() + " requests</div>" : "") +
       (Array.isArray(t.series) && t.series.length ? svBars(t.series) : "") +
       "</div>";
   }

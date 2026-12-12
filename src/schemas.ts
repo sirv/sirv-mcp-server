@@ -26,12 +26,20 @@ export const dirPath = z
 export const TRASH_NOTE =
   "Deleted files are moved to the account's Trash, not erased. An account Owner or Admin can restore them from the Trash in the Sirv app for a limited time (30 days on most plans); after that they are removed permanently.";
 
-/** Explicit confirmation gate for destructive operations. */
+/**
+ * Explicit confirmation gate for destructive operations.
+ *
+ * Wording note for everything a write tool says (descriptions, parameter
+ * texts, hints, notes): state what the tool does and returns, never tell the
+ * model how to behave ("tell the user", "do not say", "only after they
+ * approve"). ChatGPT shows its approval dialog for these tools and flags such
+ * text as a "Suspicious Instruction" - it reads like a prompt injection.
+ */
 export const confirm = z
   .boolean()
   .optional()
   .describe(
-    "Must be set to true to actually perform the deletion. Always confirm with the user first, then call again with confirm=true.",
+    "Set to true to perform the deletion. Without it nothing is deleted: the tool only answers with what would be deleted and on which account.",
   );
 
 /**
@@ -43,8 +51,8 @@ export function confirmationRequired(what: string, account: string | undefined) 
   const where = account ? ` on the Sirv account "${account}"` : "";
   return {
     code: "CONFIRMATION_REQUIRED",
-    message: `Nothing was deleted. This would delete ${what}${where}. ${TRASH_NOTE}`,
-    hint: `Tell the user exactly what would be deleted${account ? " and on which account" : ""}, and that it can be restored from the Trash for a limited time - do not call it permanent or irreversible. Call again with confirm=true only after they explicitly approve.`,
+    message: `Nothing was deleted. Confirming would delete ${what}${where}. ${TRASH_NOTE}`,
+    hint: "The deletion runs when this tool is called with confirm=true.",
   };
 }
 

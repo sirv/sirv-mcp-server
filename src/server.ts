@@ -11,7 +11,7 @@ import { registerUsageTools } from "./tools/usage.js";
 import { registerWidgets } from "./ui/index.js";
 
 export const SERVER_NAME = "sirv-mcp-server";
-export const SERVER_VERSION = "0.7.0";
+export const SERVER_VERSION = "0.8.13";
 
 /**
  * Where clients fetch the logo from. Overridable so a self-hosted deployment
@@ -44,16 +44,28 @@ export interface ServerOptions {
   localFiles?: boolean;
 }
 
+/**
+ * Guidance a host passes to the model along with the tool list. Its one job is
+ * the case the tool descriptions cannot reach: a model that is handed a Sirv
+ * URL and fetches it with a browser or shell tool instead of looking for a
+ * Sirv tool, which loses the inline viewer and shows a click-to-load link.
+ */
+export const SERVER_INSTRUCTIONS =
+  "These tools manage and display media in the user's connected Sirv account (files, folders, images, 360 spins, videos, usage). When the user gives a Sirv address (https://<account>.sirv.com/...), use these tools on it instead of downloading the URL yourself. To show a 360 spin (.spin) call sirv_get_spin_embed_code with the path or the full URL: it displays an interactive viewer. To show or transform an image call sirv_build_image_url. To browse files call sirv_list_folder or sirv_search_files. Sizes come back in bytes: when you state them, use decimal units as Sirv does (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes), with two decimals (3,610,000 bytes is 3.61 MB), never 1024-based units.";
+
 /** Build the MCP server and register all Sirv tools against a Sirv client. */
 export function createServer(config: SirvConfig, options: ServerOptions = {}): McpServer {
   const localFiles = options.localFiles ?? true;
-  const server = new McpServer({
-    name: SERVER_NAME,
-    title: "Sirv",
-    version: SERVER_VERSION,
-    websiteUrl: "https://sirv.com",
-    icons: ICONS,
-  });
+  const server = new McpServer(
+    {
+      name: SERVER_NAME,
+      title: "Sirv",
+      version: SERVER_VERSION,
+      websiteUrl: "https://sirv.com",
+      icons: ICONS,
+    },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
   const client = new SirvClient(config);
 
   registerAccountTools(server, client);

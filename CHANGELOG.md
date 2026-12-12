@@ -4,6 +4,218 @@ All notable changes to `@sirv/mcp-server`. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [semver](https://semver.org/).
 
+## [0.8.13] - 2026-12-11
+
+### Changed
+
+- **Tools that change the account no longer instruct the model.** ChatGPT
+  showed a "Suspicious Instruction" warning on `sirv_delete_folder` because
+  its text prescribed how to get approval and how to report the result
+  ("tell the user...", "only after they explicitly approve", "never say...").
+  The delete tools, their confirmation refusal, and the notes and hints of the
+  other write tools now only state what the tool does and returns. The
+  two-step confirmation itself is unchanged. A test rejects such wording in
+  any tool that is not read-only.
+
+## [0.8.12] - 2026-12-11
+
+### Added
+
+- **`destination_folder` on `sirv_spin_to_video` and `sirv_export_spin_360`.**
+  Sirv's API has no destination for these: it always writes the video or ZIP
+  next to the spin. With the option set, the tool moves the file to the folder
+  asked for (creating it if needed) and returns the final path and URL. If
+  the move fails, for instance because a file of that name is already there,
+  the result says so and where the file is; nothing is overwritten.
+
+### Changed
+
+- `sirv_spin_to_video` explains that width and height are a box the video is
+  fitted into: a square spin asked for 1280x720 comes out 720x720, while the
+  file name Sirv gives it still says 1280x720.
+
+## [0.8.11] - 2026-12-11
+
+### Fixed
+
+- **`sirv_spin_to_video` failed with HTTP 500 on default settings.** With no
+  size, loops or speed given, the tool sent no `options` object, and Sirv's
+  API fails on a request without one. The tool now always sends it, so Sirv
+  applies its defaults (800x600, 3 rotations).
+- **`row` is `single` or `all`**, as Sirv's API defines it. The tool asked for
+  a number, which Sirv rejects.
+
+### Changed
+
+- `sirv_spin_to_video` returns the video's URL as well as its path, and its
+  description states the defaults and where the file is saved.
+
+## [0.8.10] - 2026-12-11
+
+### Changed
+
+- **`sirv_set_file_meta` no longer passes on Sirv's raw 400 when asked to
+  clear a title or description.** Sirv's REST API cannot remove these two
+  fields (it rejects an empty string and null), so the tool now leaves them
+  out, applies the other fields, and reports `not_cleared` with what the user
+  can do instead. With nothing else to set it returns `CANNOT_CLEAR_META`.
+  A whitespace-only value is treated the same, so a lone space is never
+  stored as a fake "empty".
+
+## [0.8.9] - 2026-12-11
+
+### Fixed
+
+- **The remaining 1024-based sizes.** A sweep after the asset browser fix:
+  - `sirv_get_account_info` wrote the file size limit with 1024-based units
+    (50,000,000 bytes read "47.7 MB"). It now uses the same formatter as the
+    widgets (`src/format.ts`), and a test keeps the two copies identical.
+  - The `sirv_search_files` example for "larger than 5 MB" searched from
+    5,242,880 bytes. It now uses 5,000,000 and says how Sirv counts.
+  - The server instructions tell the model to state sizes in Sirv's decimal
+    units, since it converts the byte counts in listings itself.
+
+## [0.8.8] - 2026-12-11
+
+### Fixed
+
+- **File sizes in the asset browser did not match Sirv.** The grid and list
+  divided by 1024, so a 3.61 MB file showed as "3.4 MB". Every widget now uses
+  one shared formatter with Sirv's decimal units and two decimals.
+
+## [0.8.7] - 2026-12-09
+
+### Changed
+
+- **`sirv_build_image_url` tells the model to reply with the link only.** The
+  preview widget already shows the image; a second copy added by the model
+  (markdown image, `img` tag or attachment) rendered as a broken picture in
+  ChatGPT.
+- **Deleting a non-empty folder on a plan without batch delete says so.** Sirv
+  answers with "stop sending requests until ... then try again" even when the
+  plan's limit is 0 and no wait can help. The tool now reads
+  `/account/limits` after the refusal and returns `BATCH_DELETE_NOT_IN_PLAN`
+  with the two real options (delete the files one by one, or upgrade). When
+  the hourly limit is merely used up, Sirv's text with the reset time is kept.
+
+## [0.8.6] - 2026-12-09
+
+### Changed
+
+- **Image preview controls.**
+  - Sharpen replaces Blur. A blur the tool put in the URL is kept as it is.
+  - Grayscale moved under a collapsed "More".
+  - Quality starts at 80 (Sirv's default, so an untouched preview keeps the
+    URL without `q`), stops at 90, and 0 is labelled "original" and written as
+    `q=0`. It used to say "auto" and drop the parameter, which served quality
+    80 rather than the source image's own quality.
+
+## [0.8.5] - 2026-12-09
+
+### Changed
+
+- **`sirv_build_image_url` tells the model that the image is already on
+  screen.** The model only reads the text result and cannot see the preview
+  widget, so asked to "show the preview" ChatGPT replied "Preview is available
+  via the URL below" directly under a widget displaying the image. The result
+  now carries a `preview` note and the description says the same.
+
+## [0.8.4] - 2026-12-08
+
+### Changed
+
+- **The spin embed code matches the Sirv app's.** It no longer adds
+  `style="width:100%;height:500px;"`; the viewer sizes itself to its container.
+  `width` and `height` still add a style, but only when given.
+
+## [0.8.3] - 2026-12-08
+
+### Changed
+
+- **The usage widget shows two decimals**, as the Sirv app does (126.15 MB
+  instead of 126 MB), so the two can be compared directly. Whole values stay
+  bare ("of 500 MB").
+
+## [0.8.2] - 2026-12-08
+
+### Changed
+
+- **`sirv_get_spin_embed_code` takes the spin's full URL as well as its path.**
+  People paste the address from the browser
+  (`https://acme.sirv.com/Spins/shoe.spin`). A host on `*.sirv.com` is used as
+  given, so a link shows that spin; any other host is ignored and the path is
+  looked up on the connected account, because the server downloads the preview
+  from that base.
+- **The server now sends `instructions`** telling the model to use the Sirv
+  tools on a Sirv URL instead of downloading it. In a Claude session that has
+  shell and browser tools, the model fetched the `.spin` URL itself, never
+  called the tool, and so showed a click-to-load image link instead of the
+  interactive viewer.
+
+### Fixed
+
+- **Widgets now declare `*.sirv.com` as a connect domain.** Claude maps the
+  declaration to `connect-src`; with none, it blocked the requests the spin
+  viewer makes for the spin's frame list (and its statistics pings). The
+  viewer still started through its fallback, with console errors.
+
+## [0.8.1] - 2026-12-08
+
+### Fixed
+
+- **`sirv_build_image_url` built links to files that do not exist.** The URL
+  is string building, so a wrong path, or a file that lives in another of the
+  user's Sirv accounts, produced a link to a 404 and an empty preview with no
+  explanation. The tool now checks the file on the connected account first and
+  returns `FILE_NOT_FOUND` naming the account. The check is skipped with
+  `account_alias`, and never blocks if it cannot run.
+- **The preview widget showed the browser's broken-image icon** when Sirv
+  could not serve the image. It now says so. (`[hidden]` is also enforced in
+  the shared CSS: a `display` rule on the image was overriding it.)
+- **Copy buttons claimed "Copied" when nothing was copied.** In a sandboxed
+  widget iframe `navigator.clipboard.writeText` is often refused; the rejection
+  was ignored. Copy now falls back to selection-based copy, and if that fails
+  too it selects the text and shows the keystroke instead of lying. Applies to
+  the image URL and the spin embed code.
+
+## [0.8.0] - 2026-12-08
+
+### Added
+
+- **Grid / List toggle in the asset browser** (`sirv_search_files`,
+  `sirv_list_folder`). The list shows every name with its date and size and
+  loads no images, for scanning or copying a folder's contents. The choice is
+  kept in widget state where the host supports it.
+
+### Changed
+
+- **`sirv_get_usage` covers the current calendar month by default**, the same
+  period as the Usage page in the Sirv app. It used Sirv's API default, the
+  trailing 30 days, so its figure could not be compared with the app's.
+- The result carries a ready-made `transferSummary` (period, bytes, requests),
+  so the model no longer adds up daily records, plus a note that the
+  statistics are built from CDN logs and can trail the app's figure.
+
+## [0.7.1] - 2026-12-08
+
+### Fixed
+
+- **The usage widget showed "Data transfer 0 B"** for accounts with real
+  traffic, while the text answer had the right figure. `GET /stats/http`
+  returns one entry per day keyed by an epoch-millisecond timestamp
+  (`{ "1794096000000": { total: { count, size } } }`) with no period total; the
+  widget's parser expected a list and found nothing. It now sums the daily
+  records and also shows the request count. A shape it cannot read produces no
+  transfer card instead of a confident zero.
+- **The storage card had no allowance** ("6.2 GB used" instead of "of 100
+  GB"). `GET /account/storage` has no total field; the allowance is `plan` +
+  `extra`.
+- **The widget's sizes disagreed with Sirv's** (6.2 GB against 6.67 GB). It
+  divided by 1024; Sirv counts plans and usage in decimal units.
+
+The parser tests now use real API responses as fixtures, and one test renders
+the actual widget script and checks the text the user sees.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

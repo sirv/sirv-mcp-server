@@ -41,14 +41,16 @@ EXAMPLE PROMPTS: "Make a folder called /campaigns/black-friday-2026.", "Create /
     {
       title: "Delete a Sirv folder (and contents)",
       annotations: DESTRUCTIVE,
-      description: `Delete a folder and everything inside it. ${TRASH_NOTE} Do not describe a deletion as permanent or irreversible. It still removes the whole folder from the live account, so the tool refuses to act unless confirm=true: call it first WITHOUT confirm to learn which Sirv account it would act on, tell the user exactly which folder on which account will be deleted, get explicit approval, then call again with confirm=true. To remove a single file, use sirv_delete_file.
+      description: `Delete a folder and everything inside it. ${TRASH_NOTE}
 
-The result is the real outcome, not an acknowledgement: it says whether the folder is verified gone, how many files and folders were removed, or that deletion is still in progress or was refused. Report it to the user as given - never say a folder was deleted unless the result has success=true.
+The deletion has two steps. Called without confirm, the tool deletes nothing and answers with the folder and the Sirv account it would act on. Called with confirm=true, it deletes.
 
-USE THIS WHEN: the user wants a whole folder removed and has confirmed.
+The result is the verified outcome rather than an acknowledgement: success is true only once the folder is confirmed gone. Otherwise the result states what happened instead - still in progress, partly done, or refused - with the number of files and folders removed.
+
+USE THIS WHEN: the user wants a whole folder removed.
 DO NOT USE FOR: deleting one file (use sirv_delete_file).
 
-EXAMPLE PROMPTS: "Delete the folder /tmp/old-tests." (then confirm).`,
+EXAMPLE PROMPTS: "Delete the folder /tmp/old-tests."`,
       inputSchema: {
         dirname: dirPath,
         confirm: confirm,
@@ -125,6 +127,40 @@ interface BatchDeleteJob {
 }
 
 /**
+ * This account's hourly allowance for batch deletes, or undefined when it
+ * cannot be read. 0 means the plan does not include the operation at all.
+ * Asked only after a refusal, so it must never throw or hide the refusal.
+ */
+async function batchDeleteLimit(client: SirvClient): Promise<number | undefined> {
+  try {
+    let limits = await client.request<unknown>("/account/limits");
+    // The API docs type this body as a string; accept JSON arriving as text.
+    if (typeof limits === "string") limits = JSON.parse(limits);
+    return limitFor(limits, "rest:post:files:batch:delete");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Find one endpoint's limit. The key is looked up both as a single property
+ * ("rest:post:files:batch:delete") and as a path of nested objects
+ * (rest > post > files > batch > delete), so either layout is understood.
+ */
+export function limitFor(limits: unknown, key: string): number | undefined {
+  const limitOf = (node: unknown) => {
+    const limit = (node as { limit?: unknown } | null | undefined)?.limit;
+    return typeof limit === "number" ? limit : undefined;
+  };
+  const top = limits as Record<string, unknown> | null | undefined;
+  const flat = limitOf(top?.[key]);
+  if (flat !== undefined) return flat;
+  let node: unknown = top;
+  for (const part of key.split(":")) node = (node as Record<string, unknown> | null)?.[part];
+  return limitOf(node);
+}
+
+/**
  * Delete a folder and report what actually happened.
  *
  * Sirv has two delete endpoints and neither is enough alone. /files/delete is
@@ -184,10 +220,20 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
     });
   } catch (error) {
     if (error instanceof SirvApiError && error.status === 429) {
+      // Sirv answers both cases with the same "stop sending requests until ...
+      // then try again" text. On a plan whose limit is 0 that advice is wrong:
+      // waiting changes nothing, so say what is actually the matter.
+      if ((await batchDeleteLimit(client)) === 0) {
+        throw new SirvApiError(429, {
+          code: "BATCH_DELETE_NOT_IN_PLAN",
+          message: `Nothing was deleted. The folder ${dirname}${where} has files in it, and deleting a folder together with its contents (batch delete) is not included in this account's Sirv plan.`,
+          hint: "Waiting or retrying does not help: the plan has no batch delete. Two things do work: deleting the files one at a time with sirv_delete_file and then removing the empty folder with this tool, or upgrading the Sirv plan.",
+        });
+      }
       throw new SirvApiError(429, {
         code: "BATCH_DELETE_UNAVAILABLE",
         message: `Nothing was deleted. Sirv refused to delete the non-empty folder ${dirname}${where}: ${error.payload.message}`,
-        hint: "Deleting a folder that has contents needs Sirv's batch delete, which is rate limited per hour and not included in every plan (a limit of 0 means not included). Do not retry now. The files can be deleted one at a time with sirv_delete_file, after which this tool can remove the empty folder.",
+        hint: "Deleting a folder that has contents needs Sirv's batch delete, which is limited per hour. A retry before the time Sirv gives is refused as well. The files can also be deleted one at a time with sirv_delete_file, after which this tool can remove the empty folder.",
       });
     }
     throw error;
@@ -214,7 +260,7 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
       status: "in_progress",
       ...outcome,
       progress: status.progress ?? 0,
-      note: `Sirv is still deleting ${dirname}${where}. It is NOT confirmed deleted yet. Check again shortly with sirv_list_folder before telling the user it is gone.`,
+      note: `Sirv is still deleting ${dirname}${where}; it is not confirmed deleted yet. sirv_list_folder shows whether it has gone.`,
     };
   }
 

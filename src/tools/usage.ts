@@ -13,7 +13,9 @@ export function registerUsageTools(server: McpServer, client: SirvClient): void 
       _meta: widgetMeta("usage"),
       title: "Get Sirv usage (storage / transfer)",
       annotations: READ_ONLY,
-      description: `Get account usage figures: current storage (used/remaining/file count) and/or data-transfer (bandwidth) over a date range. Pick what to fetch with 'metric'. Dates are ISO (YYYY-MM-DD); transfer defaults to the last month.
+      description: `Get account usage figures: current storage (used, allowance, file count) and/or data transfer (bandwidth) over a date range. Pick what to fetch with 'metric'. Dates are ISO (YYYY-MM-DD). With no dates, transfer covers the CURRENT CALENDAR MONTH so far - the same period the Sirv app's Usage page shows.
+
+Report the figures in 'transferSummary' (period, total bytes, requests) rather than adding up the daily records yourself, and use decimal units as Sirv does (1 MB = 1,000,000 bytes). Always pass on 'transferSummary.note': the statistics are built from CDN logs, so very recent traffic may be missing and the Sirv app can show a slightly higher number.
 
 USE THIS WHEN: "What's my bandwidth usage this month?", "How much storage am I using?", "Show data transfer from 2026-05-01 to 2026-05-26."
 DO NOT USE FOR: per-file bandwidth ranking (combine sirv_get_usage with sirv_search_files), or account name/CDN URL (use sirv_get_account_info).
@@ -29,18 +31,21 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
         from: z
           .string()
           .optional()
-          .describe("Start date (YYYY-MM-DD). Transfer only. Default: 1 month ago."),
-        to: z.string().optional().describe("End date (YYYY-MM-DD). Transfer only. Default: now."),
+          .describe(
+            "Start date (YYYY-MM-DD). Transfer only. Default: the first day of the current month.",
+          ),
+        to: z.string().optional().describe("End date (YYYY-MM-DD). Transfer only. Default: today."),
       },
     },
     async ({ metric, from, to }) => {
       const want = metric ?? "both";
+      const period = transferPeriod(from, to);
       // In parallel, and each may fail on its own: transfer stats aggregate a
       // month of logs and can be slow, which must not cost the user the
       // storage figures that came back fine.
       const [storage, transfer] = await Promise.allSettled([
         want === "transfer" ? undefined : client.request("/account/storage"),
-        want === "storage" ? undefined : client.request("/stats/http", { query: { from, to } }),
+        want === "storage" ? undefined : client.request("/stats/http", { query: period }),
       ]);
 
       const failures = [storage, transfer].filter(
@@ -57,7 +62,17 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
 
       if (storage.status === "rejected") out.storageError = errorPayload(storage.reason);
       if (transfer.status === "rejected") out.transferError = errorPayload(transfer.reason);
-      return okUi(out, usagePayload(out.storage, out.transfer));
+      const widget = usagePayload(out.storage, out.transfer, period);
+      if (widget.transfer) {
+        out.transferSummary = {
+          from: period.from,
+          to: period.to,
+          bytes: widget.transfer.total,
+          requests: widget.transfer.requests,
+          note: TRANSFER_FRESHNESS_NOTE,
+        };
+      }
+      return okUi(out, widget);
     },
   );
 
@@ -138,4 +153,25 @@ EXAMPLE PROMPTS: "What Sirv plan am I on and what does it include?"`,
       }
     },
   );
+}
+
+// Sirv's transfer statistics are aggregated from CDN logs into hourly buckets,
+// while the Usage page in the Sirv app is more current. Without saying so, a
+// figure a little below the app's reads as an error.
+export const TRANSFER_FRESHNESS_NOTE =
+  "These statistics are built from Sirv's CDN logs, so the most recent traffic may not be counted yet. The Usage page in the Sirv app can show a slightly higher figure for the same period.";
+
+/**
+ * The dates to ask Sirv for. With none given this is the current calendar
+ * month to date, because that is what the Sirv app's Usage page shows and what
+ * the plan's transfer allowance is measured against. Sirv's own default (the
+ * trailing 30 days) gave a figure that could not be compared with the app.
+ */
+export function transferPeriod(
+  from: string | undefined,
+  to: string | undefined,
+  now: Date = new Date(),
+): { from: string; to: string } {
+  const end = to ?? now.toISOString().slice(0, 10);
+  return { from: from ?? `${end.slice(0, 7)}-01`, to: end };
 }

@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { SirvClient } from "../client.js";
+import { SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
 import { READ_ONLY, filePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
@@ -41,6 +41,12 @@ const PARAM_DOCS: Record<string, string> = {
   profile: "named Sirv profile",
 };
 
+// The model only sees the text result, so it does not know a widget is showing
+// the image. Asked to "show the preview", ChatGPT answered "Preview is
+// available via the URL below" right under a widget that was displaying it.
+export const PREVIEW_NOTE =
+  "Where the host supports inline apps (ChatGPT, Claude), the user already sees this image as a live preview with controls, displayed above your reply. Tell them the preview is shown above and give the URL as a plain link. Do NOT put the image in your reply yourself (no markdown image, no HTML img tag, no image attachment): it shows up as a broken or duplicate picture under the preview.";
+
 export function registerUrlBuilderTools(
   server: McpServer,
   client: SirvClient,
@@ -52,7 +58,7 @@ export function registerUrlBuilderTools(
       _meta: widgetMeta("imagePreview"),
       title: "Build a Sirv image transformation URL",
       annotations: READ_ONLY,
-      description: `Build a Sirv CDN URL for an existing image with on-the-fly transformations (resize, crop, format, quality, colour tone, brightness/contrast/saturation/hue, blur, sharpen, rotate, flip, watermark). The URL is computed LOCALLY - no API call and no credentials needed. Sirv applies the transformations when a browser or CDN edge requests the URL; the original file is never modified. Params follow Sirv dynamic imaging: https://sirv.com/help/articles/dynamic-imaging/
+      description: `Build a Sirv CDN URL for an existing image with on-the-fly transformations (resize, crop, format, quality, colour tone, brightness/contrast/saturation/hue, blur, sharpen, rotate, flip, watermark). The URL itself is built locally; the tool only checks first that the file exists on the connected account, so it never hands back a dead link (the check is skipped when account_alias points at another account). Sirv applies the transformations when a browser or CDN edge requests the URL; the original file is never modified. Params follow Sirv dynamic imaging: https://sirv.com/help/articles/dynamic-imaging/
 
 USE THIS WHEN:
 - The user wants a derived version of an existing image ("give me an 800x800 WebP of /products/shoe-01.jpg").
@@ -72,7 +78,9 @@ PARAMETER NOTES:
 - crop_type 'face'/'poi' work best with a target size set via width/height (or crop_width/height).
 - The account CDN domain is detected automatically. Pass account_alias only to override (e.g. a custom domain or to build a URL for another account like 'demo').
 
-OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...} }`,
+SHOWING THE IMAGE: in hosts with inline apps (ChatGPT, Claude) the result is displayed to the user as a live preview of the image with size, quality and format controls, placed above your reply. So when the user asks to see or preview the image, say the preview is shown above and give the URL as a plain link. Do not say the preview is only available through the link. NEVER show the image again in your reply - no markdown image (![...](url)), no HTML img tag, no image attachment. A second copy renders as a broken or duplicate picture under the preview. Reply with text and the link only.
+
+OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}, "preview": "..." }`,
       inputSchema: {
         file_path: filePath,
         // Resize
@@ -246,11 +254,20 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
         });
       }
 
+      // The URL is pure string building, so nothing stops it pointing at a
+      // file that is not there - and then the user gets a dead link and an
+      // empty preview with no explanation. Checked only for the connected
+      // account: with account_alias the URL is for somewhere we cannot see.
+      if (!args.account_alias) {
+        const missing = await missingFile(client, args.file_path);
+        if (missing) return fail(missing);
+      }
+
       const url = buildImageUrl(base, args.file_path, args);
       const query = Object.fromEntries(imageParams(args));
       const summary = summarize(args);
       return okUi(
-        { url, summary, query },
+        { url, summary, query, preview: PREVIEW_NOTE },
         {
           kind: "imagePreview",
           url,
@@ -327,4 +344,22 @@ function summarize(a: {
   if (a.colortone) parts.push(a.colortone);
   if (a.watermark) parts.push("watermarked");
   return parts.length ? parts.join(", ") : "original";
+}
+
+/** An error to return if the file is definitely not on the connected account. */
+async function missingFile(client: SirvClient, filePath: string) {
+  try {
+    await client.request("/files/stat", { query: { filename: filePath } });
+    return undefined;
+  } catch (error) {
+    // Only a clear "not there" blocks the URL. If the check itself cannot run
+    // (no network, a client without file-read scope), building still works.
+    if (!(error instanceof SirvApiError) || error.status !== 404) return undefined;
+    const account = await client.getAccountAlias();
+    return {
+      code: "FILE_NOT_FOUND",
+      message: `There is no file ${filePath}${account ? ` on the Sirv account "${account}"` : ""}, so no URL was built.`,
+      hint: "Paths are case-sensitive. Check the path with sirv_list_folder or sirv_search_files. If the user has several Sirv accounts, the file may be in a different one from the account this connection uses.",
+    };
+  }
 }

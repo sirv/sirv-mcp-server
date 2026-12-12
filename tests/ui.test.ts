@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
@@ -96,33 +97,93 @@ describe("gallery payloads", () => {
   });
 });
 
+// Fixtures are real responses from the Sirv API (values trimmed), because the
+// first version of these parsers was written against guessed shapes and showed
+// "0 B" of transfer for an account that had served hundreds of megabytes.
 describe("usage payload", () => {
-  it("derives the quota from used + remaining when no total is given", () => {
-    const payload = usagePayload({ used: 100, remaining: 300, files: 9 }, undefined);
-    expect(payload.storage).toEqual({ used: 100, total: 400, files: 9 });
-    expect(payload.transfer).toBeNull();
-  });
+  const STORAGE = {
+    plan: 500000000,
+    burstable: 5000000000,
+    extra: 0,
+    used: 126149154,
+    files: 413,
+    quotaExceededDate: null,
+  };
+  const TRANSFER = {
+    "1794268800000": { total: { count: 30, size: 1000 } },
+    "1794096000000": { total: { count: 881, size: 5120840 } },
+    "1794182400000": { total: { count: 12, size: 250 } },
+  };
 
-  it("builds a transfer series and sums it when no total is given", () => {
-    const payload = usagePayload(undefined, {
-      from: "2026-07-01",
-      to: "2026-07-03",
-      stats: [
-        { date: "2026-07-01T00:00:00Z", size: 100 },
-        { date: "2026-07-02T00:00:00Z", size: 200 },
-      ],
+  it("takes the storage allowance from plan + extra, not the burst buffer", () => {
+    expect(usagePayload(STORAGE, undefined).storage).toEqual({
+      used: 126149154,
+      total: 500000000,
+      files: 413,
     });
-    expect(payload.transfer?.total).toBe(300);
-    expect(payload.transfer?.series).toEqual([
-      { label: "2026-07-01", bytes: 100 },
-      { label: "2026-07-02", bytes: 200 },
-    ]);
+    expect(usagePayload({ ...STORAGE, extra: 250000000 }, undefined).storage?.total).toBe(
+      750000000,
+    );
   });
 
-  it("returns nulls rather than throwing on unrecognised shapes", () => {
+  it("sums Sirv's per-day transfer records, which carry no period total", () => {
+    const transfer = usagePayload(undefined, TRANSFER).transfer;
+    expect(transfer?.total).toBe(5120840 + 250 + 1000);
+    expect(transfer?.requests).toBe(881 + 12 + 30);
+    expect(transfer?.series).toEqual([
+      { label: "2026-11-08", bytes: 5120840 },
+      { label: "2026-11-09", bytes: 250 },
+      { label: "2026-11-10", bytes: 1000 },
+    ]);
+    expect(transfer?.from).toBe("2026-11-08");
+    expect(transfer?.to).toBe("2026-11-10");
+  });
+
+  it("shows no transfer figure, rather than zero, for a shape it cannot read", () => {
+    expect(
+      usagePayload(undefined, { stats: [{ date: "2026-07-01", size: 100 }] }).transfer,
+    ).toBeNull();
+    expect(usagePayload(undefined, {}).transfer).toBeNull();
     const payload = usagePayload("nope", 12);
     expect(payload.storage).toBeNull();
     expect(payload.transfer).toBeNull();
+  });
+});
+
+// The parser being right is not enough: what reaches the user is the rendered
+// widget. This runs the real widget script against a real-shaped payload.
+describe("usage widget rendering", () => {
+  it("shows the transfer total, request count and allowance in Sirv's decimal units", () => {
+    const html = WIDGETS.usage.html;
+    const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const out = { innerHTML: "" };
+    const context = vm.createContext({
+      window: {
+        addEventListener() {},
+        openai: {
+          toolOutput: usagePayload(
+            { plan: 100e9, extra: 0, used: 6.674e9, files: 6835 },
+            { "1794096000000": { total: { count: 3272, size: 126_150_000 } } },
+          ),
+        },
+      },
+      document: {
+        readyState: "complete",
+        documentElement: { style: {} },
+        getElementById: (id: string) => (id === "sv-out" ? out : null),
+        addEventListener() {},
+      },
+      setTimeout: () => 0,
+    });
+    vm.runInContext(script, context);
+    const text = out.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    // Two decimals like the Sirv app; a whole allowance stays "100 GB".
+    expect(text).toContain("6.67 GB");
+    expect(text).toContain("of 100 GB (7%)");
+    expect(text).toContain("6,835 files");
+    expect(text).toContain("126.15 MB");
+    expect(text).toContain("3,272 requests");
+    expect(text).not.toContain("0 B");
   });
 });
 
@@ -170,15 +231,17 @@ describe("widget resource _meta over the wire", () => {
     const csp = ui?.csp as Record<string, string[]> | undefined;
     // Nested, per the MCP Apps spec...
     expect(csp?.resourceDomains).toEqual(DOMAINS);
-    expect(csp?.connectDomains).toEqual([]);
+    // The spin viewer fetches its frame list from the account domain; with no
+    // connect domains Claude's sandbox blocked those requests.
+    expect(csp?.connectDomains).toEqual(DOMAINS);
     // ...and flat on `ui`, which is where the Apps SDK docs put it. Emitting
     // only the nested form is what made ChatGPT report "CSP off".
     expect(ui?.resourceDomains).toEqual(DOMAINS);
-    expect(ui?.connectDomains).toEqual([]);
+    expect(ui?.connectDomains).toEqual(DOMAINS);
     // ChatGPT reads the same declaration under its own snake_case key.
     expect((meta as Record<string, unknown>)["openai/widgetCSP"]).toEqual({
-      connect_domains: [],
-      resource_domains: ["https://*.sirv.com", "https://*.sirvcdn.com"],
+      connect_domains: DOMAINS,
+      resource_domains: DOMAINS,
     });
   };
 
@@ -265,5 +328,144 @@ describe("gallery ordering", () => {
       "z.jpg",
       "a.jpg",
     ]);
+  });
+});
+
+describe("gallery views", () => {
+  const data = {
+    kind: "gallery",
+    source: "folder",
+    dirname: "/demo",
+    cdnBase: "https://demo.sirv.com",
+    total: 3,
+    items: [
+      { path: "/demo/sub", name: "sub", isDirectory: true },
+      {
+        path: "/demo/look.jpg",
+        name: "look.jpg",
+        isDirectory: false,
+        // The file from the bug report: Sirv calls it 3.61 MB. Dividing by
+        // 1024 showed it as "3.4 MB".
+        size: 3_610_000,
+        mtime: "2026-11-20T10:11:00.000Z",
+      },
+      { path: "/demo/notes.txt", name: "notes.txt", isDirectory: false, size: 912 },
+    ],
+  };
+
+  function render(widgetState: Record<string, unknown>) {
+    const html = WIDGETS.gallery.html;
+    const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const out = { innerHTML: "", querySelectorAll: () => [] };
+    const context = vm.createContext({
+      window: { addEventListener() {}, openai: { toolOutput: data, widgetState } },
+      document: {
+        readyState: "complete",
+        documentElement: { style: {} },
+        getElementById: (id: string) => (id === "sv-out" ? out : null),
+        addEventListener() {},
+      },
+      setTimeout: () => 0,
+    });
+    vm.runInContext(script, context);
+    return out.innerHTML;
+  }
+
+  it("shows file sizes in Sirv's decimal units in the grid too", () => {
+    const text = render({}).replace(/<[^>]+>/g, " ");
+    expect(text).toContain("3.61 MB");
+    expect(text).not.toContain("3.4 MB");
+  });
+
+  it("opens as a thumbnail grid and offers both views", () => {
+    const html = render({});
+    expect(html).toContain('class="sv-grid"');
+    expect(html).toContain("<img");
+    expect(html).toMatch(/data-view="grid" aria-pressed="true"/);
+    expect(html).toMatch(/data-view="list" aria-pressed="false"/);
+  });
+
+  // The list is for scanning or copying a folder's contents: every name with
+  // its size and date, and no images to load.
+  it("shows names, dates and sizes without images in list view", () => {
+    const html = render({ view: "list" });
+    expect(html).toContain('class="sv-list"');
+    expect(html).not.toContain("<img");
+    expect(html).toMatch(/data-view="list" aria-pressed="true"/);
+    const text = html
+      .replace(/<svg.*?<\/svg>/g, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ");
+    expect(text).toContain("sub folder");
+    expect(text).toContain("JPG look.jpg 2026-11-20 3.61 MB");
+    expect(text).toContain("TXT notes.txt 912 B");
+  });
+});
+
+describe("image preview", () => {
+  /** The widget's own URL builder, run outside a browser. */
+  function previewUrl(query: Record<string, string>, controls: Record<string, unknown>): string {
+    const html = WIDGETS.imagePreview.html;
+    const script = html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>"));
+    const context = vm.createContext({
+      window: { addEventListener() {} },
+      document: {
+        readyState: "complete",
+        documentElement: { style: {} },
+        getElementById: () => null,
+        addEventListener() {},
+      },
+      setTimeout: () => 0,
+      URLSearchParams,
+      input: { data: { origin: "https://demo.sirv.com/look.jpg", query }, controls },
+    });
+    vm.runInContext(script, context);
+    return vm.runInContext("svBuildUrl(input.data, input.controls)", context) as string;
+  }
+  const controls = { w: 400, q: 80, format: "", grayscale: false, sharpen: 0 };
+
+  // Sirv serves quality 80 when the URL has no q, so the slider resting at 80
+  // must not add a parameter the tool did not put there.
+  it("leaves the URL alone while quality rests at Sirv's default", () => {
+    expect(previewUrl({ w: "400" }, controls)).toBe("https://demo.sirv.com/look.jpg?w=400");
+    // ...but keeps a q=80 the user asked for explicitly.
+    expect(previewUrl({ w: "400", q: "80" }, controls)).toBe(
+      "https://demo.sirv.com/look.jpg?w=400&q=80",
+    );
+  });
+
+  // q=0 is a real setting: Sirv keeps the source image's own quality. Dropping
+  // the parameter instead would silently serve quality 80.
+  it("writes q=0 for the original quality and other values as given", () => {
+    expect(previewUrl({ w: "400" }, { ...controls, q: 0 })).toBe(
+      "https://demo.sirv.com/look.jpg?w=400&q=0",
+    );
+    expect(previewUrl({ w: "400" }, { ...controls, q: 90 })).toBe(
+      "https://demo.sirv.com/look.jpg?w=400&q=90",
+    );
+  });
+
+  it("offers Sharpen instead of Blur, and leaves a blur the tool set untouched", () => {
+    expect(previewUrl({ w: "400", blur: "20" }, { ...controls, sharpen: 30 })).toBe(
+      "https://demo.sirv.com/look.jpg?w=400&blur=20&sharpen=30",
+    );
+    const html = WIDGETS.imagePreview.html;
+    expect(html).toContain('svField("sharpen", "Sharpen"');
+    expect(html).not.toContain('"Blur"');
+  });
+
+  it("stops the quality slider at 90 and keeps Grayscale under More", () => {
+    const html = WIDGETS.imagePreview.html;
+    expect(html).toContain('min="0" max="90" step="5"');
+    expect(html).toContain("Quality 0 = the original image quality.");
+    expect(html).toMatch(/<details class="sv-more".*<summary>More<\/summary>.*Grayscale/s);
+  });
+
+  it("has a message for an image that fails to load, hidden until needed", () => {
+    const html = WIDGETS.imagePreview.html;
+    expect(html).toContain('id="sv-imgerror" hidden');
+    expect(html).toContain("Sirv could not serve this image");
+    // The stage image sets display, which would otherwise beat `hidden`.
+    expect(html).toContain("[hidden] { display:none !important; }");
   });
 });

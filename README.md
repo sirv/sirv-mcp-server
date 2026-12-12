@@ -119,7 +119,7 @@ support it (ChatGPT and other MCP Apps clients):
 
 | Tool                                       | Component                                                    |
 | ------------------------------------------ | ------------------------------------------------------------ |
-| `sirv_search_files`, `sirv_list_folder`     | Thumbnail gallery; click an asset to drill in                 |
+| `sirv_search_files`, `sirv_list_folder`     | Asset browser with a Grid / List toggle (thumbnails, or names with dates and sizes); click an asset to drill in |
 | `sirv_build_image_url`                      | Live preview with width/quality/format/effect controls        |
 | `sirv_get_spin_embed_code`                  | Interactive 360 viewer, falling back to the embed snippet     |
 | `sirv_get_usage`                            | Storage donut and data-transfer chart                         |

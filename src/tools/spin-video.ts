@@ -2,10 +2,17 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { CONVERSION_TIMEOUT_MS, SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { ADDITIVE, READ_ONLY, filePath } from "../schemas.js";
+import { ADDITIVE, READ_ONLY, dirPath, filePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
-import { encodePath, isSpinPath, resolveCdnBase, spinPosterUrl, spinPreviewUrl } from "../url.js";
-import { fail, ok, okUi, withImage } from "./result.js";
+import {
+  encodePath,
+  isSpinPath,
+  resolveCdnBase,
+  spinPosterUrl,
+  spinPreviewUrl,
+  splitSirvRef,
+} from "../url.js";
+import { errorPayload, fail, ok, okUi, withImage } from "./result.js";
 
 /** Canonical Sirv Media Viewer script (https://sirv.com/help/articles/sirv-media-viewer/). */
 const SIRV_JS_URL = "https://scripts.sirv.com/sirvjs/v3/sirv.js";
@@ -91,7 +98,13 @@ EXAMPLE PROMPTS: "Convert /videos/turntable.mp4 to a 360 spin with 48 frames."`,
     {
       title: "Convert a 360 spin to a video",
       annotations: ADDITIVE,
-      description: `Render an MP4 video from an existing Sirv 360 spin (.spin file). Control output width/height, number of rotation loops, rotation speed, and (for multi-row spins) which row to render.
+      description: `Render an MP4 video from an existing Sirv 360 spin (.spin file). Control output width/height, number of rotation loops, rotation speed, and (for multi-row spins) whether to render one row or all rows.
+
+DEFAULTS when nothing is given: 800x600, 3 rotations, 3600 ms per rotation, one row. Rendering happens before Sirv answers and can take up to a minute for a large spin.
+
+WHERE IT IS SAVED: Sirv always writes the video next to the spin, as <spin name>_<row>_<width>x<height>.mp4. With destination_folder set, the tool then moves the video into that folder itself, so no separate move is needed. The result's 'filename' and 'url' are where the video finally is.
+
+SIZE: width and height are a box the video is fitted into, keeping the spin's proportions. A square spin asked for 1280x720 comes out 720x720, although the name Sirv gives the file still says 1280x720.
 
 USE THIS WHEN: "Make a video of the spin /spins/sku-1234.spin", "Export /spins/coin.spin as a 1080p MP4 with 3 loops".
 DO NOT USE FOR: creating a spin from a video (use sirv_video_to_spin) or getting embed code (use sirv_get_spin_embed_code).
@@ -99,24 +112,64 @@ DO NOT USE FOR: creating a spin from a video (use sirv_video_to_spin) or getting
 EXAMPLE PROMPTS: "Convert /spins/sku-1234.spin into a 1280x720 video with 2 loops."`,
       inputSchema: {
         filename: filePath.describe("Path to the .spin file on Sirv."),
-        width: z.number().int().max(1920).optional().describe("Output width (max 1920)."),
-        height: z.number().int().max(1080).optional().describe("Output height (max 1080)."),
-        loops: z.number().int().max(20).optional().describe("Number of full rotations (max 20)."),
-        speed: z.number().int().min(1).max(60000).optional().describe("Rotation speed (1-60000)."),
-        row: z.number().int().optional().describe("Which row to render (multi-row spins)."),
+        width: z
+          .number()
+          .int()
+          .max(1920)
+          .optional()
+          .describe("Output width (max 1920, default 800)."),
+        height: z
+          .number()
+          .int()
+          .max(1080)
+          .optional()
+          .describe("Output height (max 1080, default 600)."),
+        loops: z
+          .number()
+          .int()
+          .max(20)
+          .optional()
+          .describe("Number of full rotations (max 20, default 3)."),
+        speed: z
+          .number()
+          .int()
+          .min(1)
+          .max(60000)
+          .optional()
+          .describe("Milliseconds per full rotation (1-60000, default 3600)."),
+        row: z
+          .enum(["single", "all"])
+          .optional()
+          .describe(
+            "For multi-row spins: 'single' renders the start row (default), 'all' moves through every row.",
+          ),
+        destination_folder: DESTINATION.describe(
+          "Folder to put the video in, e.g. /exports. Omit to leave it next to the spin. Created if it does not exist.",
+        ),
       },
     },
-    async ({ filename, ...opts }) => {
+    async ({ filename, destination_folder, ...opts }) => {
       if (!isSpinPath(filename)) return fail(notASpin(filename));
-      const options: Record<string, number> = {};
-      for (const [k, v] of Object.entries(opts)) if (v !== undefined) options[k] = v as number;
+      const options: Record<string, number | string> = {};
+      for (const [k, v] of Object.entries(opts)) if (v !== undefined) options[k] = v;
       try {
-        const result = await client.request("/files/spin2video", {
+        // "options" is always sent, even empty. Sirv's API reads a field off it
+        // before applying its defaults, so a request without the object fails
+        // with HTTP 500 "An internal server error occurred" - which is what
+        // every conversion with default settings used to get.
+        const result = await client.request<{ filename?: string }>("/files/spin2video", {
           method: "POST",
-          body: { filename, ...(Object.keys(options).length ? { options } : {}) },
+          body: { filename, options },
           timeoutMs: CONVERSION_TIMEOUT_MS,
         });
-        return ok(result);
+        const placed = await placeOutput(client, result?.filename, destination_folder);
+        const base = placed.path ? await resolveCdnBase(client, config) : undefined;
+        return ok({
+          filename: placed.path,
+          spin: filename,
+          url: placed.path && base ? `${base}${encodePath(placed.path)}` : undefined,
+          ...(placed.note ? { moved: placed.moved, note: placed.note } : {}),
+        });
       } catch (error) {
         return fail(error);
       }
@@ -135,14 +188,25 @@ THE ROTATION IS ATTACHED TO THE RESULT AS AN IMAGE. Just show it - do not turn a
 
 DO NOT paste the 'embed' snippet into a generated HTML file, artifact, canvas or preview pane and expect it to spin. The viewer needs a third-party script from scripts.sirv.com, and chat sandboxes block third-party scripts, so it renders as an empty box. The snippet is only for the user's own web page.
 
-USE THIS WHEN: "Show me the spin at /spins/sku-1234.spin", "Give me the embed code for it."
+ALWAYS CALL THIS TOOL TO SHOW A SPIN, including when the user pastes its address ("show me a preview of https://acme.sirv.com/Spins/shoe.spin") - pass that URL as 'filename'. Do not download the .spin URL yourself: it returns the viewer page, not an image. In hosts with inline apps (ChatGPT, Claude) the result is displayed as an interactive drag-to-rotate viewer.
+
+USE THIS WHEN: "Show me the spin at /spins/sku-1234.spin", "Show me a preview of https://acme.sirv.com/Spins/shoe.spin", "Give me the embed code for it."
 DO NOT USE FOR: creating or converting spins (use sirv_video_to_spin / sirv_spin_to_video).
 
 EXAMPLE PROMPTS: "Show me a spin from my account.", "Embed code for /spins/coin.spin."
 
 OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_url": "...spin", "poster_url": "...spin?thumb&w=400&q=50", "embed": "<div class=\\"Sirv\\" ...>", "src": "...", "note": "..." }`,
       inputSchema: {
-        filename: filePath.describe("Path to the .spin file."),
+        filename: z
+          .string()
+          .min(1)
+          .refine((p) => p.startsWith("/") || /^https?:\/\//i.test(p), {
+            message:
+              "Give the spin's path starting with '/' (e.g. /spins/shoe.spin) or its full Sirv URL.",
+          })
+          .describe(
+            "Path to the .spin file (e.g. /spins/shoe.spin), or its full Sirv URL (e.g. https://acme.sirv.com/spins/shoe.spin).",
+          ),
         preview_width: z
           .number()
           .int()
@@ -158,20 +222,29 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
           .describe(
             "Attach the rotation as a real image in the tool result so it displays without the user clicking anything (default true). Set false to keep the result text-only - the URLs are still returned.",
           ),
-        width: z.string().optional().describe("CSS width for the embed viewer (default '100%')."),
+        width: z
+          .string()
+          .optional()
+          .describe(
+            "CSS width for the embed viewer, e.g. '600px'. Only set it when the user asks for a size: by default the snippet has no inline style, like the one the Sirv app gives.",
+          ),
         height: z
           .string()
           .optional()
-          .describe("CSS height for the embed viewer (default '500px')."),
+          .describe("CSS height for the embed viewer, e.g. '400px'. Only when the user asks."),
         account_alias: z
           .string()
           .optional()
           .describe("Override the CDN domain. Auto-detected if omitted."),
       },
     },
-    async ({ filename, preview_width, inline_preview, width, height, account_alias }) => {
+    async ({ filename: ref, preview_width, inline_preview, width, height, account_alias }) => {
+      // A pasted address carries its own host. Honour it when it is a Sirv
+      // host, so a link to a spin shows that spin and not a same-named path on
+      // the connected account.
+      const { path: filename, sirvOrigin } = splitSirvRef(ref);
       if (!isSpinPath(filename)) return fail(notASpin(filename));
-      const base = await resolveCdnBase(client, config, account_alias);
+      const base = await resolveCdnBase(client, config, account_alias ?? sirvOrigin);
       if (!base) {
         return fail({
           code: "NO_CDN_DOMAIN",
@@ -180,12 +253,15 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
         });
       }
       const src = `${base}${encodePath(filename)}`;
-      const w = width ?? "100%";
-      const h = height ?? "500px";
       // The viewer is served from the shared script host, NOT the account CDN -
       // <alias>.sirv.com/static/js/sirv.js answers 403.
       const scriptUrl = SIRV_JS_URL;
-      const embed = `<div class="Sirv" data-src="${src}" style="width:${w};height:${h};"></div>\n<script src="${scriptUrl}"></script>`;
+      // Same snippet the Sirv app hands out: no inline style, the viewer sizes
+      // itself to its container. A size is added only when one was asked for.
+      const css = [width && `width:${width};`, height && `height:${height};`]
+        .filter(Boolean)
+        .join("");
+      const embed = `<div class="Sirv" data-src="${src}"${css ? ` style="${css}"` : ""}></div>\n<script src="${scriptUrl}"></script>`;
       // Sirv renders a .spin as a looping animated GIF with ?image, and as a
       // single poster frame with ?thumb. The GIF is the only thing that shows
       // an actual rotation inside a chat, where the embed script is blocked and
@@ -300,7 +376,7 @@ EXAMPLE PROMPTS: "Build a 1280-wide WebM URL for /videos/demo.mp4."`,
     {
       title: "Export a 360 spin for a marketplace",
       annotations: ADDITIVE,
-      description: `Generate a marketplace-ready ZIP of 360 spin frames that meets a retailer's exact dimension/format/naming requirements, and get a download URL for it. The ZIP is also saved in the account next to the spin. Supports Amazon, Walmart, Home Depot, Lowe's, Grainger and MSC Direct. You must supply that retailer's product identifier.
+      description: `Generate a marketplace-ready ZIP of 360 spin frames that meets a retailer's exact dimension/format/naming requirements, and get a download URL for it. Sirv always saves the ZIP in the account next to the spin; with destination_folder set, the tool then moves it into that folder itself, so no separate move is needed. Supports Amazon, Walmart, Home Depot, Lowe's, Grainger and MSC Direct. You must supply that retailer's product identifier.
 
 USE THIS WHEN: "Export the spin /spins/sku-1234.spin for Amazon (ASIN B0xxxxxxx)", "Make a Walmart 360 zip for this spin (GTIN ...)".
 DO NOT USE FOR: converting a spin to a video (use sirv_spin_to_video) or general zipping (use sirv_zip_files).
@@ -322,9 +398,12 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
           .int()
           .optional()
           .describe("Home Depot only: spin number if the product has more than one spin."),
+        destination_folder: DESTINATION.describe(
+          "Folder to put the ZIP in, e.g. /exports. Omit to leave it next to the spin. Created if it does not exist.",
+        ),
       },
     },
-    async ({ filename, marketplace, identifier, spin_number }) => {
+    async ({ filename, marketplace, identifier, spin_number, destination_folder }) => {
       if (!isSpinPath(filename)) return fail(notASpin(filename));
       const map: Record<string, { path: string; key: string }> = {
         amazon: { path: "/files/spin2amazon360", key: "asin" },
@@ -349,15 +428,18 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
         // Sirv answers with where it saved the ZIP in the account, not a link.
         // Any file in the account is served from its CDN domain, so that is
         // the download URL.
-        const zip = result?.filename;
+        const placed = await placeOutput(client, result?.filename, destination_folder);
+        const zip = placed.path;
         const base = zip ? await resolveCdnBase(client, config) : undefined;
+        const where = placed.moved ? `in ${destination_folder}` : "in the account next to the spin";
         return ok({
           marketplace,
           spin: filename,
           zip,
           url: zip && base ? `${base}${encodePath(zip)}` : undefined,
+          ...(placed.note ? { moved: placed.moved } : {}),
           note: zip
-            ? "The ZIP was saved in the account next to the spin and stays there until deleted. Give the user 'url' to download it."
+            ? `${placed.moved === false && placed.note ? `${placed.note} ` : ""}The ZIP is saved ${where} and stays there until deleted; 'url' is its download link.`
             : "Sirv did not report where it saved the ZIP.",
         });
       } catch (error) {
@@ -372,6 +454,41 @@ EXAMPLE PROMPTS: "Export /spins/coin.spin for Amazon, ASIN B0CExample."`,
       }
     },
   );
+}
+
+const DESTINATION = dirPath.optional();
+
+/**
+ * Put a file Sirv has just generated where the user asked for it.
+ *
+ * The conversion and export endpoints take no destination: they always write
+ * next to the spin. Asked to save "in /exports", the model had to notice that
+ * and move the file in a second step, and reported the detour to the user.
+ * The move is a rename, which creates the folder when it is missing.
+ *
+ * A failed move is not a failed conversion: the file exists, so say where it
+ * is and why it stayed there (usually a file of that name already in the
+ * destination, which is never overwritten here).
+ */
+async function placeOutput(
+  client: SirvClient,
+  created: string | undefined,
+  folder: string | undefined,
+): Promise<{ path: string | undefined; moved?: boolean; note?: string }> {
+  if (!created || !folder) return { path: created };
+  const name = created.slice(created.lastIndexOf("/") + 1);
+  const target = `${folder.replace(/\/+$/, "")}/${name}`;
+  if (target === created) return { path: created };
+  try {
+    await client.request("/files/rename", { method: "POST", query: { from: created, to: target } });
+    return { path: target, moved: true, note: `Saved in ${folder}, as asked.` };
+  } catch (error) {
+    return {
+      path: created,
+      moved: false,
+      note: `The file was created, but could not be moved to ${folder}: ${errorPayload(error).message} It is at ${created}.`,
+    };
+  }
 }
 
 function notASpin(filename: string) {

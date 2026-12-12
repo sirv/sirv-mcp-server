@@ -38,6 +38,11 @@ function guessContentType(name: string): string {
   return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
+const CANNOT_CLEAR_NOTE =
+  "A title or description cannot be removed through Sirv's API: it accepts only non-empty text for these two fields, so they were left as they are.";
+const CANNOT_CLEAR_HINT =
+  "It can be replaced with new text here, or cleared by hand in the Sirv app (open the file and empty the field). An empty string or a space is refused the same way.";
+
 export function registerFileTools(
   server: McpServer,
   client: SirvClient,
@@ -69,7 +74,7 @@ QUERY SYNTAX (Lucene): field:value, AND/OR/NOT, ranges with [now-30d TO now], ne
 
 EXAMPLE PROMPTS THAT SHOULD TRIGGER THIS:
 - "Find all PNGs uploaded last week tagged 'hero'." -> query: extension:.png AND meta.tags:hero AND ctime:[now-7d TO now]
-- "Which files in /products are larger than 5 MB?" -> query: dirname:\\/products AND size:[5242880 TO *]
+- "Which files in /products are larger than 5 MB?" -> query: dirname:\\/products AND size:[5000000 TO *] (size is in bytes; Sirv counts 1 MB as 1,000,000 bytes, not 1,048,576)
 
 Deleted files in /.Trash are EXCLUDED by default - pass include_trash=true to see them.
 
@@ -282,12 +287,14 @@ EXAMPLE PROMPTS: "Copy /products/shoe-01.jpg to /products/shoe-01-backup.jpg."`,
     {
       title: "Delete a Sirv file",
       annotations: DESTRUCTIVE,
-      description: `Delete a single file (or an empty folder). ${TRASH_NOTE} Do not describe a deletion as permanent or irreversible. It still removes the file from the live account, so the tool refuses to act unless confirm=true: describe what will be deleted and on which account, get the user's explicit approval, then call again with confirm=true. For deleting a folder and all its contents, use sirv_delete_folder.
+      description: `Delete a single file (or an empty folder). ${TRASH_NOTE}
 
-USE THIS WHEN: the user clearly wants one specific file removed and has confirmed.
+The deletion has two steps. Called without confirm, the tool deletes nothing and answers with the file and the Sirv account it would act on. Called with confirm=true, it deletes. A folder that has contents is deleted with sirv_delete_folder.
+
+USE THIS WHEN: the user wants one specific file removed.
 DO NOT USE FOR: deleting many files at once, or non-empty folders (use sirv_delete_folder).
 
-EXAMPLE PROMPTS: "Delete /tmp/old-draft.png" (then confirm).`,
+EXAMPLE PROMPTS: "Delete /tmp/old-draft.png".`,
       inputSchema: {
         filename: filePath,
         confirm: confirm,
@@ -315,6 +322,8 @@ EXAMPLE PROMPTS: "Delete /tmp/old-draft.png" (then confirm).`,
 USE THIS WHEN:
 - "Tag /aw26/x.jpg with autumn and menswear", "Set the alt text / description on /hero.jpg", "Give /shoe.jpg the title 'Blue Runner' and brand 'Acme'".
 
+CLEARING: tags can be removed (pass the tags to keep, or [] for none). A title or description cannot be removed through Sirv's API, which accepts only non-empty text for them, so an empty or blank value is refused. They can be replaced here, or cleared by hand in the Sirv app.
+
 DO NOT USE FOR:
 - Reading current metadata (use sirv_get_file_info).
 
@@ -325,12 +334,18 @@ EXAMPLE PROMPTS: "Add tags 'autumn' and 'menswear' to /aw26/jacket.jpg.", "Set a
           .array(z.string())
           .optional()
           .describe("Full set of meta tags (replaces existing tags)."),
-        title: z.string().max(256).optional().describe("Title metadata."),
+        title: z
+          .string()
+          .max(256)
+          .optional()
+          .describe("Title metadata. Can be replaced but not removed: an empty value is refused."),
         description: z
           .string()
           .max(1024)
           .optional()
-          .describe("Description metadata. For images this is used as the alt text."),
+          .describe(
+            "Description metadata. For images this is used as the alt text. Can be replaced but not removed: an empty value is refused.",
+          ),
         product: z
           .object({
             id: z.string().optional(),
@@ -344,17 +359,43 @@ EXAMPLE PROMPTS: "Add tags 'autumn' and 'menswear' to /aw26/jacket.jpg.", "Set a
       },
     },
     async ({ filename, tags, title, description, product }) => {
+      // Sirv's REST API has no way to remove a title or description: both
+      // endpoints reject an empty string with HTTP 400 ("'title' is not
+      // allowed to be empty"), and null likewise. Sending it only earns that
+      // raw error, so leave the field out and say plainly what is possible.
+      // Whitespace counts as empty: the API would store a lone space, which
+      // looks cleared and is not.
+      const blank = (value: string | undefined) => value !== undefined && value.trim() === "";
+      const notCleared = [blank(title) && "title", blank(description) && "description"].filter(
+        (name): name is string => Boolean(name),
+      );
+
       const body: Record<string, unknown> = {};
       if (tags !== undefined) body.tags = tags;
-      if (title !== undefined) body.title = title;
-      if (description !== undefined) body.description = description;
+      if (title !== undefined && !blank(title)) body.title = title;
+      if (description !== undefined && !blank(description)) body.description = description;
       if (product !== undefined) body.product = product;
       if (Object.keys(body).length === 0) {
-        return fail({ code: "NO_FIELDS", message: "Provide at least one metadata field to set." });
+        return fail(
+          notCleared.length
+            ? {
+                code: "CANNOT_CLEAR_META",
+                message: `Nothing was changed. ${CANNOT_CLEAR_NOTE}`,
+                hint: CANNOT_CLEAR_HINT,
+              }
+            : { code: "NO_FIELDS", message: "Provide at least one metadata field to set." },
+        );
       }
       try {
         await client.request("/files/meta", { method: "POST", query: { filename }, body });
-        return ok({ success: true, filename, set: Object.keys(body) });
+        return ok({
+          success: true,
+          filename,
+          set: Object.keys(body),
+          ...(notCleared.length
+            ? { not_cleared: notCleared, note: `${CANNOT_CLEAR_NOTE} ${CANNOT_CLEAR_HINT}` }
+            : {}),
+        });
       } catch (error) {
         return fail(error);
       }

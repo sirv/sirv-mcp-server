@@ -95,5 +95,5 @@ const HINTS: Record<number, string> = {
   401: CREDENTIALS_HINT,
   403: "The API client lacks the permission for this action. Check its scopes in the Sirv app under Settings > API access.",
   404: "No file or folder exists at that path on this account. Paths are case-sensitive and start with '/'.",
-  429: "Sirv limits each endpoint per hour; the message says when it resets. Do not retry before then - failed attempts extend the wait. If the limit for this endpoint is 0, the account's plan does not include the operation.",
+  429: "Sirv limits each endpoint per hour; the message says when it resets. A retry before then is refused too, and failed attempts extend the wait. If the limit for this endpoint is 0, the account's plan does not include the operation.",
 };

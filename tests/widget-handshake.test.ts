@@ -115,3 +115,76 @@ describe("MCP Apps widget handshake", () => {
     expect(rendered).toEqual([{ n: 1 }, { n: 2 }]);
   });
 });
+
+// Widgets live in a sandboxed iframe where the host may not have granted
+// clipboard access. The Copy button used to flash "Copied" whatever happened.
+describe("Copy button", () => {
+  function press(clipboard: "works" | "blocked" | "absent", execCommandResult: boolean) {
+    const button = { textContent: "Copy", onClick: () => {} };
+    let selected = false;
+    const context = vm.createContext({
+      window: {
+        addEventListener() {},
+        getSelection: () => ({
+          removeAllRanges() {},
+          addRange() {
+            selected = true;
+          },
+        }),
+      },
+      navigator: {
+        platform: "Win32",
+        clipboard:
+          clipboard === "absent"
+            ? undefined
+            : {
+                writeText: () =>
+                  clipboard === "works" ? Promise.resolve() : Promise.reject(new Error("denied")),
+              },
+      },
+      document: {
+        readyState: "complete",
+        documentElement: { style: {} },
+        getElementById: () => null,
+        addEventListener() {},
+        createElement: () => ({ style: {}, setAttribute() {}, select() {} }),
+        createRange: () => ({ selectNodeContents() {} }),
+        body: { appendChild() {}, removeChild() {} },
+        execCommand: () => execCommandResult,
+      },
+      setTimeout: () => 0,
+      button: {
+        addEventListener: (_type: string, fn: () => void) => {
+          button.onClick = fn;
+        },
+        get textContent() {
+          return button.textContent;
+        },
+        set textContent(value: string) {
+          button.textContent = value;
+        },
+      },
+    });
+    vm.runInContext(
+      `${BOOTSTRAP_JS}\nsvWireCopy(button, function () { return "https://x/y.jpg"; }, {});`,
+      context,
+    );
+    button.onClick();
+    return new Promise<{ label: string; selected: boolean }>((resolve) =>
+      setTimeout(() => resolve({ label: button.textContent, selected }), 0),
+    );
+  }
+
+  it("says Copied when the clipboard accepts the text", async () => {
+    expect(await press("works", false)).toEqual({ label: "Copied", selected: false });
+  });
+
+  it("falls back to selection copy when the clipboard is blocked", async () => {
+    expect(await press("blocked", true)).toEqual({ label: "Copied", selected: false });
+    expect(await press("absent", true)).toEqual({ label: "Copied", selected: false });
+  });
+
+  it("selects the text and names the keystroke when nothing can copy", async () => {
+    expect(await press("blocked", false)).toEqual({ label: "Press Ctrl+C", selected: true });
+  });
+});

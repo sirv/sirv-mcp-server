@@ -88,55 +88,81 @@ export interface UsagePayload extends Record<string, unknown> {
   storage: { used: number; total?: number; files?: number } | null;
   transfer: {
     total: number;
+    requests: number;
     from?: string;
     to?: string;
     series: Array<{ label: string; bytes: number }>;
   } | null;
 }
 
-export function usagePayload(storageRaw: unknown, transferRaw: unknown): UsagePayload {
-  return { kind: "usage", storage: toStorage(storageRaw), transfer: toTransfer(transferRaw) };
+export function usagePayload(
+  storageRaw: unknown,
+  transferRaw: unknown,
+  period?: { from: string; to: string },
+): UsagePayload {
+  const transfer = toTransfer(transferRaw);
+  // Sirv returns only the days that had traffic, so the dates of the first and
+  // last record understate the period that was actually asked for.
+  if (transfer && period) Object.assign(transfer, period);
+  return { kind: "usage", storage: toStorage(storageRaw), transfer };
 }
 
+/**
+ * GET /account/storage, as Sirv returns it:
+ *   { plan, burstable, extra, used, files, quotaExceededDate }
+ * There is no "total": the allowance is the plan plus any purchased extra.
+ * `burstable` is a temporary overage buffer, not part of what the user has.
+ */
 function toStorage(raw: unknown): UsagePayload["storage"] {
   const rec = asRecord(raw);
-  if (!rec) return null;
-  const used = num(rec.used) ?? num(rec.storageUsed) ?? num(rec.bytes);
-  if (used === undefined) return null;
-  const quota =
-    num(rec.total) ?? num(rec.quota) ?? num(rec.limit) ?? plus(used, num(rec.remaining));
-  const files = num(rec.files) ?? num(rec.fileCount) ?? num(rec.count);
+  const used = num(rec?.used);
+  if (!rec || used === undefined) return null;
+  const plan = num(rec.plan);
+  const total = plan !== undefined ? plan + (num(rec.extra) ?? 0) : plus(used, num(rec.remaining));
+  const files = num(rec.files);
   return {
     used,
-    ...(quota !== undefined ? { total: quota } : {}),
+    ...(total !== undefined ? { total } : {}),
     ...(files !== undefined ? { files } : {}),
   };
 }
 
+/**
+ * GET /stats/http, as Sirv returns it: one entry per day, keyed by that day's
+ * epoch-millisecond timestamp, with no totals for the period:
+ *   { "1794096000000": { total: { count: 881, size: 5120840 } }, ... }
+ * The period total therefore has to be summed here. Reading it as a list (an
+ * earlier guess at the shape) found nothing and showed "0 B" for an account
+ * that had served hundreds of megabytes.
+ */
 function toTransfer(raw: unknown): UsagePayload["transfer"] {
   const rec = asRecord(raw);
   if (!rec) return null;
 
-  const points = firstArray(rec, ["stats", "data", "series", "items", "results"]);
-  const series = points
-    .map((point) => {
-      const p = asRecord(point);
-      if (!p) return undefined;
-      const bytes = num(p.size) ?? num(p.bytes) ?? num(p.transfer) ?? num(p.value) ?? num(p.total);
-      const label = str(p.date) ?? str(p.day) ?? str(p.key) ?? str(p.timestamp);
-      if (bytes === undefined || !label) return undefined;
-      return { label: label.slice(0, 10), bytes };
+  const days = Object.entries(rec)
+    .filter(([key]) => /^\d{10,}$/.test(key))
+    .map(([key, value]) => {
+      const total = asRecord(asRecord(value)?.total);
+      return {
+        time: Number(key),
+        bytes: num(total?.size) ?? 0,
+        requests: num(total?.count) ?? 0,
+      };
     })
-    .filter((point): point is { label: string; bytes: number } => point !== undefined);
+    .sort((a, b) => a.time - b.time);
+  // No daily entries means a shape this does not understand. Say nothing
+  // rather than a confident zero.
+  if (days.length === 0) return null;
 
-  const total =
-    num(rec.total) ?? num(rec.size) ?? series.reduce((sum, point) => sum + point.bytes, 0);
-  if (total === undefined && series.length === 0) return null;
-
+  const series = days.map((day) => ({
+    label: new Date(day.time).toISOString().slice(0, 10),
+    bytes: day.bytes,
+  }));
   return {
-    total: total ?? 0,
-    from: str(rec.from) ?? series[0]?.label,
-    to: str(rec.to) ?? series[series.length - 1]?.label,
+    total: days.reduce((sum, day) => sum + day.bytes, 0),
+    requests: days.reduce((sum, day) => sum + day.requests, 0),
+    from: series[0]?.label,
+    to: series[series.length - 1]?.label,
     series,
   };
 }

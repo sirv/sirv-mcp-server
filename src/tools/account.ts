@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { SirvClient } from "../client.js";
+import { formatBytes } from "../format.js";
 import { READ_ONLY } from "../schemas.js";
 import { fail, ok } from "./result.js";
 
@@ -137,16 +138,4 @@ function summarize(a: AccountInfo): string {
   }
   if (a.dateCreated) parts.push(`created ${a.dateCreated.slice(0, 10)}`);
   return parts.join(" - ");
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let i = -1;
-  do {
-    value /= 1024;
-    i++;
-  } while (value >= 1024 && i < units.length - 1);
-  return `${value.toFixed(1)} ${units[i]}`;
 }

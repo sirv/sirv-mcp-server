@@ -206,6 +206,35 @@ export function spinPosterUrl(src: string, size: number): string {
   return `${src}?thumb&w=${size}&q=50`;
 }
 
+/**
+ * Split what the user handed over into a path and, when it was a full URL, the
+ * host it pointed at. People paste the address they see in the browser
+ * ("https://acme.sirv.com/Spins/shoe.spin"), not a path, and a tool that only
+ * takes paths sends the model off to download the URL itself.
+ *
+ * `sirvOrigin` is set only for an https address on a *.sirv.com host. It is
+ * used as a base the server may fetch from, so an arbitrary host must never
+ * come back here; a custom domain is treated as a path on the connected
+ * account instead.
+ */
+export function splitSirvRef(ref: string): { path: string; sirvOrigin?: string } {
+  if (!/^https?:\/\//i.test(ref)) return { path: ref };
+  let url: URL;
+  try {
+    url = new URL(ref);
+  } catch {
+    return { path: ref };
+  }
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    // Keep the raw pathname if it is not valid percent-encoding.
+  }
+  const onSirv = url.protocol === "https:" && /^[a-z0-9-]+\.sirv\.com$/i.test(url.hostname);
+  return onSirv ? { path, sirvOrigin: `https://${url.hostname.toLowerCase()}` } : { path };
+}
+
 /** True when the path names a Sirv 360 spin. */
 export function isSpinPath(path: string): boolean {
   return /\.spin$/i.test(path);

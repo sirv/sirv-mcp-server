@@ -40,14 +40,11 @@ function svRenderSpin(data) {
     '<div class="sv-code" id="sv-embed" hidden>' +
       '<div class="sv-codehead"><span>Embed code</span>' +
         '<button class="sv-btn" id="sv-copy" type="button">Copy</button></div>' +
-      "<pre class=\\"sv-mono\\">" + svEsc(data.embed || "") + "</pre></div>";
+      "<pre class=\\"sv-mono\\" id=\\"sv-embedcode\\">" + svEsc(data.embed || "") + "</pre></div>";
 
-  document.getElementById("sv-copy").addEventListener("click", function () {
-    if (navigator.clipboard) navigator.clipboard.writeText(data.embed || "");
-    var btn = document.getElementById("sv-copy");
-    btn.textContent = "Copied";
-    setTimeout(function () { btn.textContent = "Copy"; }, 1400);
-  });
+  svWireCopy(document.getElementById("sv-copy"), function () {
+    return data.embed || "";
+  }, document.getElementById("sv-embedcode"));
 
   var settled = false;
   function fallback(message) {

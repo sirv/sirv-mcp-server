@@ -22,6 +22,9 @@ export const BASE_CSS = `
   }
 }
 * { box-sizing:border-box; }
+/* Without this, any rule that sets display (e.g. on a stage image) beats the
+   hidden attribute and the element stays visible. */
+[hidden] { display:none !important; }
 body {
   margin:0; padding:0; background:var(--sv-bg); color:var(--sv-fg);
   font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
@@ -104,10 +107,82 @@ function svOpen(url) {
   try { window.open(url, "_blank", "noopener"); } catch (e) {}
 }
 
+/**
+ * Copy text to the clipboard and report whether it really got there.
+ *
+ * Widgets run in a sandboxed iframe, where the host often has not granted
+ * clipboard access: navigator.clipboard.writeText then rejects. The old code
+ * ignored that and flashed "Copied" regardless. Fall back to the selection
+ * based copy, which needs no permission, and only then report failure.
+ */
+function svCopy(text, done) {
+  function viaSelection() {
+    var ok = false;
+    try {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      ok = document.execCommand("copy");
+      document.body.removeChild(area);
+    } catch (e) { ok = false; }
+    done(ok);
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, viaSelection);
+      return;
+    }
+  } catch (e) {}
+  viaSelection();
+}
+
+/**
+ * Wire a Copy button. When copying is impossible, select the text for the user
+ * and tell them the keystroke, instead of claiming success.
+ */
+function svWireCopy(button, getText, textElement) {
+  button.addEventListener("click", function () {
+    svCopy(getText(), function (ok) {
+      if (!ok && textElement && window.getSelection) {
+        var range = document.createRange();
+        range.selectNodeContents(textElement);
+        var selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      var mac = /Mac|iPhone|iPad/.test((navigator && navigator.platform) || "");
+      button.textContent = ok ? "Copied" : "Press " + (mac ? "Cmd" : "Ctrl") + "+C";
+      setTimeout(function () { button.textContent = "Copy"; }, ok ? 1400 : 4000);
+    });
+  });
+}
+
 function svEsc(v) {
   return String(v == null ? "" : v)
     .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
     .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+/**
+ * A byte count the way the Sirv app writes it: decimal units (1 MB = 1,000,000
+ * bytes) and two decimals, so 3,610,000 bytes is "3.61 MB" here and there.
+ * One copy for every widget: the file browser had its own that divided by
+ * 1024 and showed the same file as "3.4 MB". Whole values stay bare ("500 MB").
+ * Returns "" when there is no usable number.
+ */
+function svBytes(n) {
+  if (typeof n !== "number" || !isFinite(n) || n < 0) return "";
+  var u = ["B","KB","MB","GB","TB","PB"], i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  if (i === 0) return Math.round(n) + " B";
+  var r = Math.round(n * 100) / 100;
+  // 999.996 rounds up to 1000 of this unit, which is 1 of the next.
+  if (r >= 1000 && i < u.length - 1) { r = 1; i++; }
+  return (r % 1 === 0 ? String(r) : r.toFixed(2)) + " " + u[i];
 }
 
 var svSettled = false;
