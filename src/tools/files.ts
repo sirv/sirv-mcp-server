@@ -5,6 +5,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
+import { isJobFailure, jobProgress } from "../errors.js";
 import {
   ADDITIVE,
   DESTRUCTIVE,
@@ -122,9 +123,16 @@ Returns a compact list: { total, returned, files: [{path, name, isDirectory, siz
         });
       }
       // A slash starts a Lucene regular expression. Leave quoted phrases intact.
+      // An exact type is quoted. A wildcard (image/*) cannot be, because a
+      // quoted phrase takes * literally, so its slash is escaped instead.
       const normalized = query.replace(
-        /"(?:\\.|[^"\\])*"|((?:^|[\s(])[+-]?)contentType:([\w.+-]+\/[\w.+-]+)(?=$|[\s)])/g,
-        (match, prefix, mime) => (mime ? `${prefix}contentType:"${mime}"` : match),
+        /"(?:\\.|[^"\\])*"|((?:^|[\s(])[+-]?)contentType:([\w.+*?-]+\/[\w.+*?-]+)(?=$|[\s)])/g,
+        (match, prefix, mime) => {
+          if (!mime) return match;
+          return /[*?]/.test(mime)
+            ? `${prefix}contentType:${mime.replace("/", "\\/")}`
+            : `${prefix}contentType:"${mime}"`;
+        },
       );
       // Match the Trash subtree only. A wildcard also hid products in folders like "Trash cans".
       const effectiveQuery = include_trash
@@ -458,18 +466,14 @@ EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip th
           const job = await client.request<{ progress?: number; result?: unknown }>("/files/zip", {
             query: { id },
           });
-          if (
-            typeof job?.progress !== "number" ||
-            !Number.isFinite(job.progress) ||
-            job.progress < 0 ||
-            job.progress > 100
-          ) {
+          const progress = jobProgress(job);
+          if (progress === undefined) {
             throw new SirvApiError(502, {
               code: "INVALID_JOB_STATUS",
               message: "Sirv did not return valid ZIP progress.",
             });
           }
-          if (job.progress === 100) {
+          if (progress === 100) {
             const result = job.result;
             const hasOutput =
               typeof result === "string"
@@ -486,7 +490,10 @@ EXAMPLE PROMPTS: "Create a zip of /aw26/hero.jpg and /aw26/jacket.jpg.", "Zip th
         }
         return ok({ status: "processing", jobId: id, note: "Still zipping after 30s." });
       } catch (error) {
-        if (id && !(error instanceof SirvApiError && error.status === 400))
+        // A 4xx from the status endpoint is the job's own failure (400, or 429
+        // when the archive is over the plan's ZIP size limit): report it as an
+        // error. Only a timeout, network error or 5xx leaves the job unknown.
+        if (id && !isJobFailure(error))
           return ok({
             status: "unknown",
             jobId: id,
@@ -642,15 +649,16 @@ async function explainZipFailure(client: SirvClient, filenames: string[], error:
   if (!(error instanceof SirvApiError) || error.status !== 400) return error;
   const checked = filenames.slice(0, ZIP_DIAGNOSE_MAX);
   const missing: string[] = [];
-  await Promise.all(
-    checked.map(async (filename) => {
-      try {
-        await client.request("/files/stat", { query: { filename } });
-      } catch (statError) {
-        if (statError instanceof SirvApiError && statError.status === 404) missing.push(filename);
-      }
-    }),
-  );
+  // One at a time, in the order given. In parallel the answers arrive in
+  // whatever order the connections happen to finish, which made the outcome
+  // of this diagnosis depend on timing (and its test fail on some machines).
+  for (const filename of checked) {
+    try {
+      await client.request("/files/stat", { query: { filename } });
+    } catch (statError) {
+      if (statError instanceof SirvApiError && statError.status === 404) missing.push(filename);
+    }
+  }
   if (missing.length === 0) return error;
   return new SirvApiError(400, {
     code: "ZIP_SOURCE_NOT_FOUND",

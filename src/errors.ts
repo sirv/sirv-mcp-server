@@ -48,6 +48,34 @@ export function networkError(error: unknown): SirvApiError {
   });
 }
 
+/**
+ * True when Sirv answered a job-status request with a 4xx. That is how Sirv
+ * reports a job that FAILED: the status endpoint turns the job's own error into
+ * HTTP 400 (429 for a ZIP over the plan's size limit). It is an outcome to pass
+ * on, unlike a timeout, a network error or a 5xx, after which the job's state
+ * really is unknown.
+ */
+export function isJobFailure(error: unknown): boolean {
+  return error instanceof SirvApiError && error.status >= 400 && error.status < 500;
+}
+
+/**
+ * The progress of an async Sirv job, 0-100.
+ *
+ * A job record has no "progress" at all until a worker picks the job up, and
+ * the first poll usually arrives before that, so a missing value means "not
+ * started yet" and is 0. A value that is present and is not a number in range,
+ * or an answer that is not a job record at all, is malformed: that returns
+ * undefined.
+ */
+export function jobProgress(job: unknown): number | undefined {
+  // The answer has to be a job record at all: an empty body is not one.
+  if (job === null || typeof job !== "object") return undefined;
+  const progress = (job as { progress?: unknown }).progress;
+  if (progress === undefined) return 0;
+  return typeof progress === "number" && progress >= 0 && progress <= 100 ? progress : undefined;
+}
+
 export function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
 }

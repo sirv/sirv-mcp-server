@@ -187,12 +187,16 @@ it("embeds the selected spin without forced dimensions and uses the poster when 
     "GET /shoe.spin",
     new Response("poster", { headers: { "content-type": "image/jpeg" } }),
   );
+  // The preview is downloaded only from a sirv.com domain or the account's
+  // own, so the fixture stands in as the account's CDN domain.
+  api.reply("GET /v2/account", { cdnURL: api.url });
   const { content, body, ui } = await call(mcp, "sirv_get_spin_embed_code", {
     filename: "/shoe.spin",
-    account_alias: api.url,
     preview_width: 200,
   });
-  expect(api.requests.map((r) => r.query)).toMatchObject([
+  expect(
+    api.requests.filter((r) => r.route === "GET /shoe.spin").map((r) => r.query),
+  ).toMatchObject([
     { w: "200", image: "37" },
     { thumb: "", w: "200" },
   ]);
@@ -222,12 +226,15 @@ it("does not attach an HTML response as an animated image", async ({ api, mcp })
     }),
   );
   api.reply("GET /broken.spin", new Response(null, { status: 404 }));
+  api.reply("GET /v2/account", { cdnURL: api.url });
   const { content, body } = await call(mcp, "sirv_get_spin_embed_code", {
     filename: "/broken.spin",
     preview_width: 160,
-    account_alias: api.url,
   });
-  expect(api.requests.map((r) => r.query.w)).toEqual(["160", "160"]);
+  expect(api.requests.filter((r) => r.route === "GET /broken.spin").map((r) => r.query.w)).toEqual([
+    "160",
+    "160",
+  ]);
   expect(content.map((block) => block.type)).toEqual(["text"]);
   expect(body.viewer_url).toBe(`${api.url}/broken.spin`);
 });

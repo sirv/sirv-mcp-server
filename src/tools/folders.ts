@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { SirvApiError, type SirvClient } from "../client.js";
+import { isJobFailure, jobProgress } from "../errors.js";
 import {
   ADDITIVE,
   DESTRUCTIVE,
@@ -298,13 +299,14 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
     const status = await client.request<BatchDeleteJob>("/files/batch/delete", {
       query: { id: job.id },
     });
-    if (!Number.isFinite(status?.progress) || status.progress < 0 || status.progress > 100) {
+    const progress = jobProgress(status);
+    if (progress === undefined) {
       throw new SirvApiError(502, {
         code: "INVALID_JOB_STATUS",
         message: "Sirv did not return valid deletion progress.",
       });
     }
-    return status;
+    return { ...status, progress };
   };
   let status: BatchDeleteJob;
   try {
@@ -314,6 +316,9 @@ async function deleteFolder(client: SirvClient, dirname: string, account: string
       status = await poll();
     }
   } catch (error) {
+    // A 4xx here is Sirv saying the delete job failed. That is an answer, not
+    // an unknown: pass it on as the error it is.
+    if (isJobFailure(error)) throw error;
     return {
       account,
       jobId: job.id,

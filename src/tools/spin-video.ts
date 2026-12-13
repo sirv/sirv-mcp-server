@@ -34,6 +34,16 @@ const SIRV_JS_URL = "https://scripts.sirv.com/sirvjs/v3/sirv.js";
 const MAX_INLINE_BYTES = 700_000;
 const INLINE_WIDTH_LADDER = [400, 320, 256, 200];
 
+/** True for https://<account>.sirv.com, the form every Sirv CDN domain has. */
+function isSirvOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return url.protocol === "https:" && /^[a-z0-9-]+\.sirv\.com$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Download an image and return it as an MCP image block, or undefined. */
 async function fetchImageBlock(
   url: string,
@@ -307,7 +317,11 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
       // the connected account.
       const { path: filename, sirvOrigin } = splitSirvRef(ref);
       if (!isSpinPath(filename)) return fail(notASpin(filename));
-      const base = await resolveCdnBase(client, config, account_alias ?? sirvOrigin);
+      const base = await resolveCdnBase(
+        client,
+        config,
+        account_alias?.trim() ? account_alias : sirvOrigin,
+      );
       if (!base) {
         return fail({
           code: "NO_CDN_DOMAIN",
@@ -316,6 +330,12 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
         });
       }
       const src = `${base}${encodePath(filename)}`;
+      // The preview is downloaded by this server. account_alias takes any
+      // host, so on the hosted server it would otherwise be a way to make the
+      // server request internal addresses.
+      const mayDownload =
+        isSirvOrigin(base) ||
+        base === (await resolveCdnBase(client, config).catch(() => undefined));
       // The viewer is served from the shared script host, NOT the account CDN -
       // <alias>.sirv.com/static/js/sirv.js answers 403.
       const scriptUrl = SIRV_JS_URL;
@@ -339,8 +359,14 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
       // the poster frame, which is a few KB and always fits.
       let inlineImage: Awaited<ReturnType<typeof fetchImageBlock>>;
       let inlineNote = "";
-      if (inline_preview !== false) {
-        const widths = [previewWidth, ...INLINE_WIDTH_LADDER.filter((w) => w < previewWidth)];
+      if (inline_preview !== false && !mayDownload) {
+        inlineNote =
+          " No preview image is attached, because the address is neither a sirv.com domain nor this account's own.";
+      } else if (inline_preview !== false) {
+        // Start no larger than the top of the ladder: a GIF asked for at 1200px
+        // is many megabytes, slow to render, and never fits the budget.
+        const first = Math.min(previewWidth, INLINE_WIDTH_LADDER[0] as number);
+        const widths = [first, ...INLINE_WIDTH_LADDER.filter((w) => w < first)];
         for (const candidate of widths) {
           inlineImage = await fetchImageBlock(spinPreviewUrl(src, candidate), MAX_INLINE_BYTES);
           if (inlineImage) {

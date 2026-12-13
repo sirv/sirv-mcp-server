@@ -264,7 +264,7 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
       // file that is not there - and then the user gets a dead link and an
       // empty preview with no explanation. Checked only for the connected
       // account: with account_alias the URL is for somewhere we cannot see.
-      if (!args.account_alias) {
+      if (!args.account_alias?.trim()) {
         const missing = await missingFile(client, args.file_path);
         if (missing) return fail(missing);
       }

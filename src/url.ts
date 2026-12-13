@@ -45,7 +45,9 @@ export async function resolveCdnBase(
   override?: string,
 ): Promise<string | undefined> {
   // An invalid explicit override must never silently select another account.
-  if (override !== undefined) return normalizeCdnBase(override);
+  // A blank one is not an override at all: hosts fill unused optional strings
+  // with "", and that must fall through to the account's own domain.
+  if (override?.trim()) return normalizeCdnBase(override);
   return cdnBase(config) ?? normalizeCdnBase(await client.getCdnUrl());
 }
 
