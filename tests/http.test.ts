@@ -452,3 +452,35 @@ it("can retry consent without a client display record and uses default scopes if
     scopes: ["sirv:read", "sirv:write"],
   });
 });
+
+it("blocks server-side CDN fetches to untrusted X-Sirv-Account-Alias hosts in spin tools", async ({
+  api,
+}) => {
+  const base = await host(api);
+  const client = await connect(`${base}/mcp`, {
+    "x-sirv-client-id": "ssrf-id",
+    "x-sirv-client-secret": "ssrf-secret",
+    "x-sirv-account-alias": api.url,
+  });
+  try {
+    api.reply("GET /v2/account", { cdnURL: "shop.sirv.com" });
+    const embed = await call(client, "sirv_get_spin_embed_code", { filename: "/shoe.spin" });
+    expect(embed.content.map((b) => b.type)).toEqual(["text"]);
+    expect(embed.body.note).toContain("No preview image is attached");
+    expect(api.requests.some((r) => r.route === "GET /shoe.spin")).toBe(false);
+
+    // sirv_spin_to_video also fetches ?info from CDN when a spin frame is found;
+    // an untrusted X-Sirv-Account-Alias must not trigger a server-side fetch.
+    api.reply("GET /v2/files/download", { layers: { "0": { "0": "01.jpg" } } });
+    api.reply("GET /v2/files/stat", { meta: { width: 1000, height: 1000 } });
+    api.reply("GET /v2/account", { cdnURL: "shop.sirv.com" });
+    api.reply("GET /v2/files/stat", {}, 404);
+    api.reply("POST /v2/files/spin2video", { filename: "/shoe_single_600x600.mp4" });
+    api.reply("GET /v2/files/stat", { meta: { width: 600, height: 600, duration: 3 } });
+    const video = await call(client, "sirv_spin_to_video", { filename: "/shoe.spin" });
+    expect(video.body.filename).toBe("/shoe_single_600x600.mp4");
+    expect(api.requests.some((r) => r.route === "GET /01.jpg")).toBe(false);
+  } finally {
+    await client.close();
+  }
+});

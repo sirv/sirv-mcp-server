@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildImageUrl, cdnBase, encodePath, imageParams, normalizeCdnBase } from "../src/url.js";
+import {
+  buildImageUrl,
+  cdnBase,
+  encodePath,
+  imageParams,
+  isSirvOrigin,
+  normalizeCdnBase,
+} from "../src/url.js";
 
 describe("cdnBase", () => {
   it("builds the default sirv.com domain from an alias", () => {
@@ -14,6 +21,22 @@ describe("cdnBase", () => {
 
   it("returns undefined when no alias is available", () => {
     expect(cdnBase({})).toBeUndefined();
+  });
+
+  it("falls back to config when override is blank", () => {
+    expect(cdnBase({ accountAlias: "demo" }, "")).toBe("https://demo.sirv.com");
+    expect(cdnBase({ accountAlias: "demo" }, "   ")).toBe("https://demo.sirv.com");
+  });
+});
+
+describe("isSirvOrigin", () => {
+  it("accepts only https://*.sirv.com origins on the default port", () => {
+    expect(isSirvOrigin("https://demo.sirv.com")).toBe(true);
+    expect(isSirvOrigin("https://my-shop-1.sirv.com")).toBe(true);
+    expect(isSirvOrigin("http://demo.sirv.com")).toBe(false);
+    expect(isSirvOrigin("https://demo.sirv.com:8443")).toBe(false);
+    expect(isSirvOrigin("https://sirv.com.evil.test")).toBe(false);
+    expect(isSirvOrigin("http://169.254.169.254")).toBe(false);
   });
 });
 
