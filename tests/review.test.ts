@@ -78,6 +78,7 @@ it("tells a pending or malformed job answer from a failed job", () => {
     null,
     undefined,
     "",
+    [],
     { progress: null },
     { progress: "100" },
     { progress: 101 },
@@ -151,7 +152,12 @@ it("still says a receipt without a success field is unconfirmed", async ({ api, 
 
 // account_alias accepts any host, so on the hosted server the inline preview
 // was a way to make the server request an internal address.
-for (const account_alias of ["http://169.254.169.254", "localhost:9200", "cdn.example.com"]) {
+for (const account_alias of [
+  "http://169.254.169.254",
+  "localhost:9200",
+  "cdn.example.com",
+  "https://shop.sirv.com:8443",
+]) {
   it(`does not download a preview from ${account_alias}`, async ({ api, mcp }) => {
     api.reply("GET /v2/account", { cdnURL: "shop.sirv.com" });
     const { content, body } = await call(mcp, "sirv_get_spin_embed_code", {
@@ -183,6 +189,52 @@ it("starts the inline preview at 400px however large a preview is asked for", as
   expect(content[0]).toMatchObject({ type: "image", mimeType: "image/gif" });
   // The link the user gets is still the size they asked for.
   expect(body.animated_preview_url).toContain("w=1200");
+});
+
+it("does not follow redirects when downloading an inline spin preview", async ({ api, mcp }) => {
+  api.reply("GET /v2/account", { cdnURL: api.url });
+  api.reply(
+    "GET /redirect.spin",
+    new Response(null, { status: 302, headers: { location: `${api.url}/internal` } }),
+  );
+  api.reply(
+    "GET /redirect.spin",
+    new Response(null, { status: 302, headers: { location: `${api.url}/internal` } }),
+  );
+  const { content } = await call(mcp, "sirv_get_spin_embed_code", {
+    filename: "/redirect.spin",
+    preview_width: 160,
+  });
+  expect(api.requests.some((r) => r.route === "GET /internal")).toBe(false);
+  expect(content.map((block) => block.type)).toEqual(["text"]);
+});
+
+it("cancels oversized streamed previews without Content-Length and falls back to the poster", async ({
+  api,
+  mcp,
+}) => {
+  api.reply("GET /v2/account", { cdnURL: api.url });
+  const oversized = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(400_000));
+        controller.enqueue(new Uint8Array(400_000));
+        controller.close();
+      },
+    }),
+    { headers: { "content-type": "image/gif" } },
+  );
+  api.reply("GET /stream.spin", oversized);
+  api.reply("GET /stream.spin", new Response("poster", { headers: { "content-type": "image/jpeg" } }));
+  const { content } = await call(mcp, "sirv_get_spin_embed_code", {
+    filename: "/stream.spin",
+    preview_width: 160,
+  });
+  expect(content[0]).toMatchObject({
+    type: "image",
+    mimeType: "image/jpeg",
+    data: Buffer.from("poster").toString("base64"),
+  });
 });
 
 // Checked against a live account: contentType:image/* is rejected (the slash

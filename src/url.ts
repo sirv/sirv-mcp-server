@@ -28,7 +28,18 @@ export function cdnBase(
   config: Pick<SirvConfig, "accountAlias">,
   override?: string,
 ): string | undefined {
-  return normalizeCdnBase(override ?? config.accountAlias);
+  const explicit = override?.trim();
+  return normalizeCdnBase(explicit || config.accountAlias);
+}
+
+/** True for an https://<account>.sirv.com origin on the default port. */
+export function isSirvOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return url.protocol === "https:" && !url.port && /^[a-z0-9-]+\.sirv\.com$/i.test(url.hostname);
+  } catch {
+    return false;
+  }
 }
 
 interface CdnUrlSource {

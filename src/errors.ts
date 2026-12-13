@@ -69,8 +69,8 @@ export function isJobFailure(error: unknown): boolean {
  * undefined.
  */
 export function jobProgress(job: unknown): number | undefined {
-  // The answer has to be a job record at all: an empty body is not one.
-  if (job === null || typeof job !== "object") return undefined;
+  // The answer has to be a job record at all: an empty body or array is not one.
+  if (job === null || typeof job !== "object" || Array.isArray(job)) return undefined;
   const progress = (job as { progress?: unknown }).progress;
   if (progress === undefined) return 0;
   return typeof progress === "number" && progress >= 0 && progress <= 100 ? progress : undefined;

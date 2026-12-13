@@ -14,7 +14,9 @@ import {
 import { widgetMeta } from "../ui/index.js";
 import {
   encodePath,
+  isSirvOrigin,
   isSpinPath,
+  normalizeCdnBase,
   resolveCdnBase,
   spinPosterUrl,
   spinPreviewUrl,
@@ -34,14 +36,42 @@ const SIRV_JS_URL = "https://scripts.sirv.com/sirvjs/v3/sirv.js";
 const MAX_INLINE_BYTES = 700_000;
 const INLINE_WIDTH_LADDER = [400, 320, 256, 200];
 
-/** True for https://<account>.sirv.com, the form every Sirv CDN domain has. */
-function isSirvOrigin(origin: string): boolean {
+/**
+ * True when this server may issue an HTTP request to `base`.
+ *
+ * Only https://<alias>.sirv.com on the default port or the connected account's
+ * own CDN domain from GET /account is trusted — never config.accountAlias
+ * (which comes from X-Sirv-Account-Alias or the OAuth connect form) or a tool's
+ * account_alias argument.
+ */
+async function canFetchCdn(client: SirvClient, base: string): Promise<boolean> {
+  if (isSirvOrigin(base)) return true;
+  const accountCdn = normalizeCdnBase(await client.getCdnUrl().catch(() => undefined));
+  return accountCdn !== undefined && base === accountCdn;
+}
+
+/** Read a response body up to budget bytes, cancelling early if exceeded. */
+async function readBounded(res: Response, budget: number): Promise<Buffer | undefined> {
+  if (!res.body) return undefined;
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    const url = new URL(origin);
-    return url.protocol === "https:" && /^[a-z0-9-]+\.sirv\.com$/i.test(url.hostname);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > budget) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
   } catch {
-    return false;
+    await reader.cancel().catch(() => undefined);
+    return undefined;
   }
+  return total > 0 ? Buffer.concat(chunks, total) : undefined;
 }
 
 /** Download an image and return it as an MCP image block, or undefined. */
@@ -50,7 +80,10 @@ async function fetchImageBlock(
   budget: number,
 ): Promise<{ type: "image"; data: string; mimeType: string } | undefined> {
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+    const res = await fetch(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
     const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (
       !res.ok ||
@@ -60,8 +93,8 @@ async function fetchImageBlock(
       await res.body?.cancel();
       return undefined;
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    if (!bytes.byteLength || bytes.byteLength > budget) return undefined;
+    const bytes = await readBounded(res, budget);
+    if (!bytes) return undefined;
     return {
       type: "image",
       data: bytes.toString("base64"),
@@ -202,7 +235,8 @@ EXAMPLE PROMPTS: "Convert /spins/sku-1234.spin into a 1280x720 video with 2 loop
         const frame = await spinFrame(client, filename);
         const asked = { width: opts.width, height: opts.height };
         const cdn = frame ? await resolveCdnBase(client, config) : undefined;
-        const fitted = frame ? await realVideoSize(frame, asked, cdn) : undefined;
+        const fetchableCdn = cdn && (await canFetchCdn(client, cdn)) ? cdn : undefined;
+        const fitted = frame ? await realVideoSize(frame, asked, fetchableCdn) : undefined;
         if (fitted) Object.assign(options, fitted);
 
         // Sirv names the video after the spin and the settings alone, so the
@@ -330,12 +364,10 @@ OUTPUT: { "animated_preview_url": "...spin?w=400&h=400&image=37&q=50", "viewer_u
         });
       }
       const src = `${base}${encodePath(filename)}`;
-      // The preview is downloaded by this server. account_alias takes any
-      // host, so on the hosted server it would otherwise be a way to make the
-      // server request internal addresses.
-      const mayDownload =
-        isSirvOrigin(base) ||
-        base === (await resolveCdnBase(client, config).catch(() => undefined));
+      // The preview is downloaded by this server. account_alias,
+      // X-Sirv-Account-Alias and OAuth connect values take any host, so only
+      // https://*.sirv.com or GET /account's own cdnURL may be fetched.
+      const mayDownload = await canFetchCdn(client, base);
       // The viewer is served from the shared script host, NOT the account CDN -
       // <alias>.sirv.com/static/js/sirv.js answers 403.
       const scriptUrl = SIRV_JS_URL;
@@ -672,6 +704,7 @@ async function realVideoSize(
 async function servedSize(frameUrl: string, box: Size): Promise<Size | undefined> {
   try {
     const res = await fetch(`${frameUrl}?w=${box.width}&h=${box.height}&info`, {
+      redirect: "manual",
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return undefined;

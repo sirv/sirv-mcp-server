@@ -91,14 +91,16 @@ interface FetchReceipt {
  */
 function fetchFailure(file: FetchReceipt | undefined): string {
   if (file?.success !== false) return "missing success status";
-  const last = file.attempts?.[file.attempts.length - 1];
+  const last = Array.isArray(file.attempts) ? file.attempts.at(-1) : undefined;
   const text = [file.error, last?.error]
     .map((error) =>
       typeof error === "string" ? error : (error as { message?: unknown } | null)?.message,
     )
     .find((message): message is string => typeof message === "string" && message.trim() !== "");
   const status =
-    typeof last?.statusCode === "number" ? `the source answered HTTP ${last.statusCode}` : "";
+    typeof last?.statusCode === "number" && Number.isFinite(last.statusCode)
+      ? `the source answered HTTP ${last.statusCode}`
+      : "";
   return (
     [text?.trim().replace(/\.$/, ""), status].filter(Boolean).join("; ") ||
     "Sirv reported the import as failed and gave no reason"

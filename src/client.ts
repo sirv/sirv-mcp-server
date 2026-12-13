@@ -164,8 +164,10 @@ const MAX_RETRY_WAIT_MS = 5_000;
  * user's quota and, on an endpoint whose limit is 0, can never succeed.
  */
 function shortRetryAfterMs(res: Response): number | undefined {
-  if (res.headers.get("x-ratelimit-limit") === "0") return undefined;
-  const seconds = Number(res.headers.get("retry-after") ?? Number.NaN);
+  if (res.headers.get("x-ratelimit-limit")?.trim() === "0") return undefined;
+  const raw = res.headers.get("retry-after")?.trim();
+  if (!raw) return undefined;
+  const seconds = Number(raw);
   if (!Number.isFinite(seconds) || seconds < 0) return undefined;
   const ms = seconds * 1000;
   return ms <= MAX_RETRY_WAIT_MS ? ms : undefined;
