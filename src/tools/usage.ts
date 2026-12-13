@@ -6,6 +6,21 @@ import { widgetMeta } from "../ui/index.js";
 import { usagePayload } from "../ui/payloads.js";
 import { errorPayload, fail, ok, okUi } from "./result.js";
 
+function calendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function isEmptyReport(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === 0
+  );
+}
+
 export function registerUsageTools(server: McpServer, client: SirvClient): void {
   server.registerTool(
     "sirv_get_usage",
@@ -40,6 +55,15 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
     async ({ metric, from, to }) => {
       const want = metric ?? "both";
       const period = transferPeriod(from, to);
+      if (
+        want !== "storage" &&
+        (!calendarDate(period.from) || !calendarDate(period.to) || period.from > period.to)
+      ) {
+        return fail({
+          code: "INVALID_PERIOD",
+          message: "Use valid YYYY-MM-DD dates with the start on or before the end.",
+        });
+      }
       // In parallel, and each may fail on its own: transfer stats aggregate a
       // month of logs and can be slow, which must not cost the user the
       // storage figures that came back fine.
@@ -48,21 +72,34 @@ EXAMPLE PROMPTS: "How much storage do I have left?", "What was my data transfer 
         want === "storage" ? undefined : client.request("/stats/http", { query: period }),
       ]);
 
-      const failures = [storage, transfer].filter(
-        (r): r is PromiseRejectedResult => r.status === "rejected",
-      );
+      const storageData = storage.status === "fulfilled" ? storage.value : undefined;
+      const transferData = transfer.status === "fulfilled" ? transfer.value : undefined;
+      const widget = usagePayload(storageData, transferData, period);
       const out: Record<string, unknown> = {};
-      if (storage.status === "fulfilled" && storage.value !== undefined) {
-        out.storage = storage.value;
+      if (want !== "transfer") {
+        if (widget.storage) out.storage = storageData;
+        else
+          out.storageError =
+            storage.status === "rejected"
+              ? errorPayload(storage.reason)
+              : {
+                  code: "INVALID_STORAGE_DATA",
+                  message: "Sirv did not return a valid storage measurement.",
+                };
       }
-      if (transfer.status === "fulfilled" && transfer.value !== undefined) {
-        out.transfer = transfer.value;
+      if (want !== "storage") {
+        if (widget.transfer || isEmptyReport(transferData)) out.transfer = transferData;
+        else
+          out.transferError =
+            transfer.status === "rejected"
+              ? errorPayload(transfer.reason)
+              : {
+                  code: "INVALID_TRANSFER_DATA",
+                  message:
+                    "Sirv returned incomplete daily transfer records. No total is available.",
+                };
       }
-      if (Object.keys(out).length === 0) return fail(failures[0]?.reason);
-
-      if (storage.status === "rejected") out.storageError = errorPayload(storage.reason);
-      if (transfer.status === "rejected") out.transferError = errorPayload(transfer.reason);
-      const widget = usagePayload(out.storage, out.transfer, period);
+      if (!out.storage && !out.transfer) return fail(out.storageError ?? out.transferError);
       if (widget.transfer) {
         out.transferSummary = {
           from: period.from,

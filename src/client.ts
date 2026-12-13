@@ -74,7 +74,10 @@ export class SirvClient {
   private account() {
     if (!this.accountPromise) {
       this.accountPromise = this.request<{ alias?: string; cdnURL?: string }>("/account").catch(
-        () => undefined,
+        () => {
+          this.accountPromise = undefined;
+          return undefined;
+        },
       );
     }
     return this.accountPromise;
@@ -117,8 +120,8 @@ export class SirvClient {
     }
 
     if (res.status === 401 && !didAuthRetry) {
-      logger.warn("Got 401 from Sirv; refreshing token and retrying once");
-      this.tokens.invalidate();
+      logger.warn("Got 401 from Sirv; retrying once with a fresh token");
+      this.tokens.invalidate(token);
       return this.send<T>(path, opts, true, rateLimitAttempt);
     }
 
@@ -161,6 +164,7 @@ const MAX_RETRY_WAIT_MS = 5_000;
  * user's quota and, on an endpoint whose limit is 0, can never succeed.
  */
 function shortRetryAfterMs(res: Response): number | undefined {
+  if (res.headers.get("x-ratelimit-limit") === "0") return undefined;
   const seconds = Number(res.headers.get("retry-after") ?? Number.NaN);
   if (!Number.isFinite(seconds) || seconds < 0) return undefined;
   const ms = seconds * 1000;

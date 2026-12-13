@@ -61,8 +61,21 @@ export interface OAuthStore {
   saveRefreshToken(token: string, record: TokenRecord): Promise<void>;
   getRefreshToken(token: string): Promise<TokenRecord | undefined>;
 
-  /** Revoke every token issued under one grant (used by /revoke). */
-  revokeGrant(grantId: string): Promise<void>;
+  /** Atomically remove a grant's tokens. Only the first removal returns true. */
+  revokeGrant(grantId: string): Promise<boolean>;
+}
+
+// Both built-in stores are single-process. No await may split lookup and removal.
+export function removeGrant(grantId: string, ...maps: Map<string, TokenRecord>[]): boolean {
+  let removed = false;
+  for (const map of maps) {
+    for (const [token, record] of map) {
+      if (record.grantId !== grantId) continue;
+      map.delete(token);
+      removed = true;
+    }
+  }
+  return removed;
 }
 
 interface Expiring {
@@ -130,12 +143,8 @@ export class MemoryOAuthStore implements OAuthStore {
     return live(this.refreshTokens.get(token));
   }
 
-  async revokeGrant(grantId: string): Promise<void> {
-    for (const map of [this.accessTokens, this.refreshTokens]) {
-      for (const [token, record] of map) {
-        if (record.grantId === grantId) map.delete(token);
-      }
-    }
+  async revokeGrant(grantId: string): Promise<boolean> {
+    return removeGrant(grantId, this.accessTokens, this.refreshTokens);
   }
 
   private sweep(): void {

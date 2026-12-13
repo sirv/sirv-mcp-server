@@ -1,0 +1,66 @@
+// Empty-folder shortcut. Only a complete empty listing permits a direct
+// delete. Only a subsequent 404 proves that the folder has gone.
+const TRUST_MISSING: Bool;
+
+struct State {
+    inspected: Bool,
+    empty: Bool,
+    removed: Bool,
+    verified: Bool,
+    gone: Bool,
+    reported: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { inspected: false, empty: false, removed: false, verified: false, gone: false, reported: false }
+    }
+    action list_empty(self) -> State {
+        require !self.inspected;
+        Self { ..self, inspected: true, empty: true }
+    }
+    action list_unknown(self) -> State {
+        require !self.inspected;
+        Self { ..self, inspected: true }
+    }
+    action remove(self) -> State {
+        require self.inspected && !self.removed && (self.empty || TRUST_MISSING);
+        Self { ..self, removed: true }
+    }
+    action not_found(self) -> State {
+        require self.removed && !self.verified;
+        Self { ..self, verified: true, gone: true, reported: true }
+    }
+    action still_present(self) -> State {
+        require self.removed && !self.verified;
+        Self { ..self, verified: true }
+    }
+    action missing_response(self) -> State {
+        require self.removed && !self.verified;
+        Self { ..self, verified: true, reported: TRUST_MISSING }
+    }
+    action next(self) -> State {
+        any { self.list_empty(), self.list_unknown(), self.remove(), self.not_found(), self.still_present(), self.missing_response() }
+    }
+    fn complete_listing(self) -> Bool { !self.removed || self.empty }
+    fn confirmed(self) -> Bool { self.reported == self.gone }
+}
+
+model checked {
+    const TRUST_MISSING = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::complete_listing, State::confirmed];
+    deadlock = false;
+}
+model implicit_empty {
+    ..checked;
+    const TRUST_MISSING = true;
+    expect = invariant(State::complete_listing);
+}
+model implicit_gone {
+    ..checked;
+    const TRUST_MISSING = true;
+    invariants = [State::confirmed];
+    expect = invariant(State::confirmed);
+}

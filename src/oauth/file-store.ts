@@ -2,7 +2,13 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { logger } from "../logger.js";
-import type { AuthorizationCode, OAuthStore, PendingAuthorization, TokenRecord } from "./store.js";
+import {
+  type AuthorizationCode,
+  type OAuthStore,
+  type PendingAuthorization,
+  type TokenRecord,
+  removeGrant,
+} from "./store.js";
 
 /**
  * Disk-backed OAuth state.
@@ -100,13 +106,10 @@ export class FileOAuthStore implements OAuthStore {
     return live(this.refreshTokens.get(token));
   }
 
-  async revokeGrant(grantId: string): Promise<void> {
-    for (const map of [this.accessTokens, this.refreshTokens]) {
-      for (const [token, record] of map) {
-        if (record.grantId === grantId) map.delete(token);
-      }
-    }
-    this.scheduleSave();
+  async revokeGrant(grantId: string): Promise<boolean> {
+    const removed = removeGrant(grantId, this.accessTokens, this.refreshTokens);
+    if (removed) this.scheduleSave();
+    return removed;
   }
 
   private load(): void {
@@ -128,12 +131,15 @@ export class FileOAuthStore implements OAuthStore {
         accessTokens: this.accessTokens.size,
         refreshTokens: this.refreshTokens.size,
       });
-    } catch (error) {
+    } catch {
       // A corrupt file must not stop the server booting - worst case everyone
       // reconnects, which is what would have happened without persistence.
-      logger.warn("Could not parse OAuth state; starting empty", {
-        message: error instanceof Error ? error.message : String(error),
-      });
+      this.clients.clear();
+      this.codes.clear();
+      this.accessTokens.clear();
+      this.refreshTokens.clear();
+      // JSON parser errors can include a fragment of the token file.
+      logger.warn("Could not parse OAuth state; starting empty");
     }
   }
 

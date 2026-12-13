@@ -39,6 +39,19 @@ const DOCS_URL = "https://sirv.com/help/articles/sirv-mcp-server/";
  */
 export async function startHttp(port: number): Promise<void> {
   const auth = loadAuthConfig();
+  const app = createHttpApp(auth);
+  const base = auth?.basePath ?? "";
+  await new Promise<void>((resolve) => {
+    app.listen(port, () => {
+      logger.info(`Sirv MCP server listening on http://0.0.0.0:${port}${base}${MCP_PATH}`, {
+        authMode: auth?.mode ?? "none",
+      });
+      resolve();
+    });
+  });
+}
+
+export function createHttpApp(auth?: AuthConfig) {
   const base = auth?.basePath ?? "";
   const app = express();
 
@@ -86,14 +99,7 @@ export async function startHttp(port: number): Promise<void> {
     res.set("Allow", "POST").status(405).json(rpcError(-32000, "Method not allowed. Use POST."));
   });
 
-  await new Promise<void>((resolve) => {
-    app.listen(port, () => {
-      logger.info(`Sirv MCP server listening on http://0.0.0.0:${port}${base}${MCP_PATH}`, {
-        authMode: auth?.mode ?? "none",
-      });
-      resolve();
-    });
-  });
+  return app;
 }
 
 /**
@@ -226,7 +232,10 @@ function configFromRequest(req: Request): SirvConfig {
   const accountAlias = header(req, "x-sirv-account-alias");
   const jwtSecret = header(req, "x-sirv-jwt-secret");
 
-  if (clientId && clientSecret) {
+  if (clientId !== undefined || clientSecret !== undefined) {
+    if (!clientId?.trim() || !clientSecret?.trim()) {
+      throw new ConfigError("Send both X-Sirv-Client-Id and X-Sirv-Client-Secret.");
+    }
     registerSecret(clientId);
     registerSecret(clientSecret);
     registerSecret(jwtSecret);

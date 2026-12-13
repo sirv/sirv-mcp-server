@@ -41,8 +41,9 @@ export class TokenManager {
     return this.inflight;
   }
 
-  /** Force the next getToken() to re-issue (e.g. after a 401). */
-  invalidate(): void {
+  /** A late 401 for an old bearer must not evict its replacement. */
+  invalidate(rejectedToken: string): void {
+    if (this.token !== rejectedToken) return;
     this.token = undefined;
     this.expiresAt = 0;
   }
@@ -73,7 +74,12 @@ export class TokenManager {
     }
 
     const data = (await res.json().catch(() => undefined)) as TokenResponse | undefined;
-    if (!data?.token || typeof data.expiresIn !== "number") {
+    if (
+      typeof data?.token !== "string" ||
+      !data.token.trim() ||
+      !Number.isFinite(data.expiresIn) ||
+      data.expiresIn <= 0
+    ) {
       throw new SirvApiError(502, {
         code: "BAD_TOKEN_RESPONSE",
         message: "Sirv answered the sign-in request with something that is not an access token.",
@@ -84,7 +90,7 @@ export class TokenManager {
     registerSecret(data.token);
     this.token = data.token;
     // Refresh 60s early; clamp so a tiny expiresIn can't make us refresh forever.
-    this.expiresAt = Date.now() + Math.max(data.expiresIn - 60, 5) * 1000;
+    this.expiresAt = Date.now() + Math.min(data.expiresIn, Math.max(data.expiresIn - 60, 5)) * 1000;
     logger.info("Issued Sirv bearer token", { expiresIn: data.expiresIn, scope: data.scope });
     return this.token;
   }

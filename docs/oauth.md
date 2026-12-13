@@ -143,6 +143,10 @@ deployment.
    each keep their own copy and overwrite each other. Behind a load balancer,
    implement `OAuthStore` ([`src/oauth/store.ts`](../src/oauth/store.ts)) against
    Redis / KV / Postgres and pass it to `createAuthProvider()`.
+   A custom store must atomically remove both tokens in `revokeGrant` and return
+   `true` only if it removed the grant. Return `false` if another request already
+   removed it. This prevents two simultaneous refreshes from both issuing a pair.
+   Implementations that returned `void` must update this method.
 3. **Rotating `SIRV_MCP_TOKEN_SECRET` invalidates every stored credential.**
    All users have to reconnect. Treat it as a long-lived deployment secret.
 

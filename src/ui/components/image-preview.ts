@@ -55,8 +55,9 @@ function svBuildUrl(data, overrides) {
   if (overrides.q === SV_DEFAULT_Q && base.q == null) params.delete("q");
   else params.set("q", String(overrides.q));
   if (overrides.format) params.set("format", overrides.format); else params.delete("format");
-  if (overrides.grayscale) params.set("grayscale", "true"); else params.delete("grayscale");
-  if (overrides.sharpen) params.set("sharpen", String(overrides.sharpen)); else params.delete("sharpen");
+  if (overrides.grayscale) params.set("grayscale", "true");
+  else if (base.grayscale !== "false") params.delete("grayscale");
+  if (overrides.sharpen || base.sharpen != null) params.set("sharpen", String(overrides.sharpen)); else params.delete("sharpen");
 
   var qs = params.toString();
   return data.origin + (qs ? "?" + qs : "");
@@ -69,7 +70,8 @@ function svRenderPreview(data) {
     return;
   }
 
-  var saved = svState().controls || {};
+  var previous = svState();
+  var saved = previous.sourceUrl === data.url && previous.controls || {};
   var q0 = data.query || {};
   var state = {
     w: Number(saved.w != null ? saved.w : q0.w || 0) || 0,
@@ -86,9 +88,9 @@ function svRenderPreview(data) {
       '<div class="sv-imgerror" id="sv-imgerror" hidden>Sirv could not serve this image.<br>' +
       "Check that the file exists at this path on this account, or undo the last setting change.</div></div>" +
     '<div class="sv-controls">' +
-      svField("w", "Width", "range", state.w, 'min="0" max="3000" step="50"', state.w ? state.w + " px" : "auto") +
-      svField("q", "Quality", "range", state.q, 'min="0" max="90" step="5" title="0 keeps the original image quality"', svQualityLabel(state.q)) +
-      svField("sharpen", "Sharpen", "range", state.sharpen, 'min="0" max="100" step="5"', state.sharpen ? String(state.sharpen) : "off") +
+      svField("w", "Width", "range", state.w, 'min="0" max="' + Math.max(3000, state.w) + '" step="1"', state.w ? state.w + " px" : "auto") +
+      svField("q", "Quality", "range", state.q, 'min="0" max="' + Math.max(90, state.q) + '" step="1" title="0 keeps the original image quality"', svQualityLabel(state.q)) +
+      svField("sharpen", "Sharpen", "range", state.sharpen, 'min="0" max="100" step="1"', state.sharpen ? String(state.sharpen) : "off") +
       '<div class="sv-field"><div class="sv-label"><span>Format</span></div>' +
         '<select id="sv-format">' + SV_FORMATS.map(function (f) {
           return '<option value="' + f + '"' + (f === state.format ? " selected" : "") + ">" +
@@ -109,7 +111,7 @@ function svRenderPreview(data) {
     var url = svBuildUrl(data, state);
     img.src = url;
     urlText.textContent = url;
-    svSetState({ controls: state, url: url });
+    svSetState({ sourceUrl: data.url, controls: state, url: url });
   }
 
   ["w", "q", "sharpen"].forEach(function (key) {

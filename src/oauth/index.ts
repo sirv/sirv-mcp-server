@@ -83,7 +83,10 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
   } catch {
     throw new ConfigError(`SIRV_MCP_PUBLIC_URL is not a valid URL: ${rawUrl}`);
   }
-  if (publicUrl.protocol !== "https:" && publicUrl.hostname !== "localhost") {
+  if (
+    publicUrl.protocol !== "https:" &&
+    !(publicUrl.protocol === "http:" && publicUrl.hostname === "localhost")
+  ) {
     throw new ConfigError(
       "SIRV_MCP_PUBLIC_URL must use https (http is only allowed for localhost during development).",
     );
@@ -107,8 +110,7 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
 
 /** "/" -> "", "/sirv-mcp/" -> "/sirv-mcp". */
 export function normalizeBasePath(pathname: string): string {
-  const trimmed = pathname.replace(/\/+$/, "");
-  return trimmed === "" || trimmed === "/" ? "" : trimmed;
+  return pathname.replace(/\/+$/, "");
 }
 
 /**

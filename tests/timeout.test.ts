@@ -32,7 +32,7 @@ describe("request timeout", () => {
     stubFetch({});
     const client = new SirvClient(config);
     const error = await client.request("/stats/http", { timeoutMs: 50 }).catch((e) => e);
-    expect(error).toBeInstanceOf(SirvApiError);
+    if (!(error instanceof SirvApiError)) throw new Error("Expected a Sirv API error");
     expect(error.payload.code).toBe("TIMEOUT");
     expect(error.payload.message).toContain("/stats/http");
   });

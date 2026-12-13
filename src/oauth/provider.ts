@@ -17,6 +17,7 @@ import type {
 import type { Request, RequestHandler, Response } from "express";
 import { TokenManager } from "../auth.js";
 import type { SirvConfig } from "../config.js";
+import { SirvApiError } from "../errors.js";
 import { logger, registerSecret } from "../logger.js";
 import { renderConsentPage, renderErrorPage } from "./consent.js";
 import { type Sealer, type SirvCredentials, randomId } from "./crypto.js";
@@ -247,7 +248,10 @@ export class SirvOAuthProvider implements OAuthServerProvider {
     }
 
     // Rotate: the old grant's tokens are revoked as the new pair is issued.
-    await this.options.store.revokeGrant(record.grantId);
+    // The store decides which concurrent refresh consumed the old pair.
+    if (!(await this.options.store.revokeGrant(record.grantId))) {
+      throw new InvalidGrantError("Refresh token is invalid or expired.");
+    }
     return this.issueTokens({
       clientId: client.client_id,
       sealedCredentials: record.sealedCredentials,
@@ -290,14 +294,18 @@ export class SirvOAuthProvider implements OAuthServerProvider {
   }
 
   async revokeToken(
-    _client: OAuthClientInformationFull,
+    client: OAuthClientInformationFull,
     request: OAuthTokenRevocationRequest,
   ): Promise<void> {
     const record =
       (await this.options.store.getAccessToken(request.token)) ??
       (await this.options.store.getRefreshToken(request.token));
     // Per RFC 7009 an unknown token is not an error.
-    if (record) await this.options.store.revokeGrant(record.grantId);
+    if (!record) return;
+    if (record.clientId !== client.client_id) {
+      throw new InvalidGrantError("Token was issued to a different client.");
+    }
+    await this.options.store.revokeGrant(record.grantId);
   }
 
   private async issueTokens(grant: {
@@ -346,13 +354,15 @@ export class SirvOAuthProvider implements OAuthServerProvider {
       await new TokenManager(config).getToken();
       return { ok: true };
     } catch (error) {
-      logger.warn("Rejected Sirv credentials during OAuth connect", {
+      logger.warn("Could not verify Sirv credentials during OAuth connect", {
         message: error instanceof Error ? error.message : String(error),
       });
       return {
         ok: false,
         message:
-          "Sirv rejected these credentials. Check the Client ID and secret in the Sirv app under Settings > API access.",
+          error instanceof SirvApiError && error.payload.code === "AUTH_FAILED"
+            ? "Sirv rejected these credentials. Check the Client ID and secret in the Sirv app under Settings > API access."
+            : "Sirv sign-in is temporarily unavailable. Try again shortly.",
       };
     }
   }

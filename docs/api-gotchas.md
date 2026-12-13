@@ -70,7 +70,7 @@ are misleading (see auth).
 
 - `GET /files/readdir?dirname=/x` returns up to 100 entries per page. Follow the
   `continuation` token to page through the rest.
-- `POST /files/search` returns up to 1000 results (`from`/`size` to window). For
+- `POST /files/search` allows at most 100 results per page and `from + size <= 1000`. For
   more, start a scrolling search (`scroll: true`) and call `POST /files/search/scroll`
   with the returned `scrollId`. The scroll snapshot is kept alive only 30s between
   calls and is a point-in-time view (may go stale if files change).
