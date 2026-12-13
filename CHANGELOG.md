@@ -4,6 +4,47 @@ All notable changes to `@sirv/mcp-server`. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [semver](https://semver.org/).
 
+## [0.8.17] - 2026-12-13
+
+Merges [#1](https://github.com/sirv/sirv-mcp-server/pull/1), a regression
+sweep over 0.8.16 with its own test suite, plus the fixes from its review.
+
+### Fixed
+
+- **Sign-in and OAuth.** Two simultaneous refreshes of one grant give a single
+  new token pair; only the client that owns a grant can revoke it; a late 401
+  for an old Sirv token no longer discards the newer one; blank tokens and
+  invalid lifetimes are rejected.
+- **Folder deletion.** Clearer reporting of what was deleted, what is still
+  running and what could not be verified. A job that has not started yet is
+  polled instead of being reported as "unknown", and a job Sirv says failed is
+  returned as an error.
+- **ZIP creation.** A job that has not started yet is polled for the full
+  30 seconds; an archive over the plan's ZIP size limit is an error, not an
+  "unknown" status.
+- **Search, listings and galleries.** Content-type searches work, including
+  wildcards such as `contentType:image/*`.
+- **Imports.** A failed import says why (the source's status code and error)
+  and when Sirv will try that URL again.
+- **Image URLs and CDN domains.** An invalid `account_alias` is refused
+  instead of silently selecting another account; a blank one is treated as
+  not given.
+- **Spin previews.** The inline preview is downloaded only from a sirv.com
+  domain or the account's own, which closes a way to make the hosted server
+  request internal addresses through `account_alias`. It starts at 400px at
+  most.
+- **Storage and transfer reports**, **image preview controls**, **metadata**
+  and **marketplace exports**: see the pull request for the full list.
+
+### Changed
+
+- **Custom OAuth stores must update `revokeGrant`**: remove the grant
+  atomically and return `true` only for the first removal. Both built-in
+  stores do. See `docs/oauth.md`.
+- CI runs lint, typecheck, the model checks, coverage thresholds, and the
+  same tool calls against the built server, the desktop package and Chromium.
+  See `docs/testing.md`.
+
 ## [0.8.16] - 2026-12-12
 
 ### Fixed
