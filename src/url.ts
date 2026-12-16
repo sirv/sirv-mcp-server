@@ -188,6 +188,69 @@ export function imageParams(opts: ImageOptions): URLSearchParams {
   return params;
 }
 
+/** The builder arguments whose name differs from the Sirv parameter they set. */
+const ARGUMENT_NAMES: Record<string, string> = {
+  w: "width",
+  h: "height",
+  s: "longest",
+  q: "quality",
+  "scale.option": "scale_mode",
+  cw: "crop_width",
+  ch: "crop_height",
+  cx: "crop_x",
+  cy: "crop_y",
+  "crop.type": "crop_type",
+};
+
+/**
+ * Says which arguments extra_params replaced. It wins over the named
+ * arguments by design, but asking for width 400 and getting 600 with no word
+ * about it reads as a mistake.
+ */
+export function replacedByExtra(
+  named: URLSearchParams,
+  extra: Record<string, string | number | boolean> | undefined,
+): string[] {
+  return Object.entries(extra ?? {}).flatMap(([param, raw]) => {
+    const asked = named.get(param);
+    const value = String(raw);
+    if (asked === null || asked === value) return [];
+    const name = ARGUMENT_NAMES[param] ?? param;
+    return [`extra_params ${param}=${value} replaced ${name}=${asked}; the URL uses ${value}.`];
+  });
+}
+
+/**
+ * Says when the size asked for is larger than the original. Sirv enlarges by
+ * default (measured: a 1200px original asked for w=3000 is served at 3000px)
+ * and keeps the original size only with scale.option=noup.
+ * Says nothing when a crop or a profile makes the result hard to predict.
+ */
+export function enlargementNote(
+  query: Record<string, string>,
+  original: { width?: unknown; height?: unknown } | undefined,
+): string | undefined {
+  const W = Number(original?.width);
+  const H = Number(original?.height);
+  if (!(W > 0 && H > 0)) return undefined;
+  if (["cw", "ch", "crop.type", "profile"].some((param) => param in query)) return undefined;
+  const mode = query["scale.option"] ?? "fit";
+  const scales: number[] = [];
+  if (query.w !== undefined) scales.push(Number(query.w) / W);
+  if (query.h !== undefined) scales.push(Number(query.h) / H);
+  const combined = mode === "fill" || mode === "ignore" ? Math.max(...scales) : Math.min(...scales);
+  const ways = [
+    ...(scales.length ? [combined] : []),
+    ...(query.s !== undefined ? [Number(query.s) / Math.max(W, H)] : []),
+    ...(query.thumbnail !== undefined ? [Number(query.thumbnail) / Math.min(W, H)] : []),
+  ];
+  const scale = ways[0];
+  if (ways.length !== 1 || scale === undefined || !(scale > 1)) return undefined;
+  return mode === "noup"
+    ? `The original is ${W}x${H}, smaller than the size asked for. scale_mode "noup" does not enlarge, so the result is smaller than asked.`
+    : `The original is ${W}x${H}, smaller than the size asked for, so Sirv enlarges it and it can look soft. scale_mode "noup" prevents that.`;
+}
+
 /**
  * Preview URLs for the file types that are not themselves images.
  *

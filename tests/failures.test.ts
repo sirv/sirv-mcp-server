@@ -58,7 +58,8 @@ for (const [name, [args, route, code]] of Object.entries(failures)) {
   it(`${name} returns an actionable error without claiming success`, async ({ api, mcp }) => {
     if (name.startsWith("sirv_delete_")) api.reply(account, { alias: "shop" });
     if (name === "sirv_spin_to_video") api.reply("GET /v2/files/download", {}, 404);
-    if (name === "sirv_spin_to_video" || name === "sirv_export_spin_360") api.reply(stat, {}, 404);
+    if (["sirv_spin_to_video", "sirv_export_spin_360", "sirv_video_to_spin"].includes(name))
+      api.reply(stat, {}, 404);
     if (route) api.reply(route, { message: "Service temporarily unavailable" }, 503);
     const { body, ui } = await call(mcp, name, args, true);
     expect(body.error.code).toBe(code ?? "HTTP_503");

@@ -24,6 +24,8 @@ input[type=range] { width:100%; accent-color:var(--sv-accent); }
 select { width:100%; padding:5px 7px; font:inherit; font-size:12.5px; color:var(--sv-fg);
   background:var(--sv-card); border:1px solid var(--sv-line); border-radius:7px; }
 .sv-toggles { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+.sv-notes { margin:0 0 10px; padding:7px 10px; background:var(--sv-chip); border-radius:8px;
+  font-size:12.5px; line-height:1.45; }
 .sv-qhint { margin:6px 0 0; font-size:11.5px; color:var(--sv-muted); }
 .sv-more { margin:8px 0 0; font-size:12.5px; }
 .sv-more summary { cursor:pointer; color:var(--sv-muted); font-weight:600; font-size:11.5px; }
@@ -84,6 +86,9 @@ function svRenderPreview(data) {
   root.innerHTML =
     '<div class="sv-head"><h2 class="sv-title sv-mono">' + svEsc(data.filePath || "") + "</h2>" +
       '<span class="sv-chip">' + svEsc(data.summary || "original") + "</span></div>" +
+    // About the URL as it was built, so it goes once a control is moved.
+    (data.notes && data.notes.length && saved.w == null
+      ? '<p class="sv-notes" id="sv-notes">' + data.notes.map(svEsc).join("<br>") + "</p>" : "") +
     '<div class="sv-stage"><img id="sv-img" alt="Preview">' +
       '<div class="sv-imgerror" id="sv-imgerror" hidden>Sirv could not serve this image.<br>' +
       "Check that the file exists at this path on this account, or undo the last setting change.</div></div>" +
@@ -107,7 +112,11 @@ function svRenderPreview(data) {
   var img = document.getElementById("sv-img");
   var urlText = document.getElementById("sv-urltext");
 
+  var started = false;
   function apply() {
+    var notes = document.getElementById("sv-notes");
+    if (notes && started) notes.hidden = true;
+    started = true;
     var url = svBuildUrl(data, state);
     img.src = url;
     urlText.textContent = url;

@@ -4,7 +4,14 @@ import { SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
 import { READ_ONLY, deliveryPath, filePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
-import { buildImageUrl, encodePath, imageParams, resolveCdnBase } from "../url.js";
+import {
+  buildImageUrl,
+  encodePath,
+  enlargementNote,
+  imageParams,
+  replacedByExtra,
+  resolveCdnBase,
+} from "../url.js";
 import { fail, ok, okUi } from "./result.js";
 
 const PARAM_DOCS = new Map(
@@ -86,7 +93,7 @@ PARAMETER NOTES:
 
 SHOWING THE IMAGE: in hosts with inline apps (ChatGPT, Claude) the result is displayed to the user as a live preview of the image with size, quality and format controls, placed above your reply. So when the user asks to see or preview the image, say the preview is shown above and give the URL as a plain link. Do not say the preview is only available through the link. NEVER show the image again in your reply - no markdown image (![...](url)), no HTML img tag, no image attachment. A second copy renders as a broken or duplicate picture under the preview. Reply with text and the link only.
 
-OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}, "preview": "..." }`,
+OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}, "preview": "..." }. "notes" is added when something differs from what was asked: an argument replaced by extra_params, or a size larger than the original image.`,
       inputSchema: {
         file_path: deliveryPath,
         // Resize
@@ -240,7 +247,7 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
           .record(z.union([z.string(), z.number(), z.boolean()]))
           .optional()
           .describe(
-            'Escape hatch: any other Sirv dynamic-imaging param (e.g. {"vignette.value":40}) appended verbatim.',
+            'Escape hatch: any other Sirv dynamic-imaging param (e.g. {"vignette.value":40}) appended verbatim. It wins over the arguments above when both set the same param; the result then says so in "notes".',
           ),
         account_alias: z
           .string()
@@ -264,20 +271,28 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
       // file that is not there - and then the user gets a dead link and an
       // empty preview with no explanation. Checked only for the connected
       // account: with account_alias the URL is for somewhere we cannot see.
+      let original: { width?: unknown; height?: unknown } | undefined;
       if (!args.account_alias?.trim()) {
-        const missing = await missingFile(client, args.file_path);
-        if (missing) return fail(missing);
+        const found = await lookUp(client, args.file_path);
+        if (found.missing) return fail(found.missing);
+        original = found.meta;
       }
 
       const url = buildImageUrl(base, args.file_path, args);
       const query = Object.fromEntries(imageParams(args));
       const summary = summarize(query);
+      const enlarged = enlargementNote(query, original);
+      const notes = [
+        ...replacedByExtra(imageParams({ ...args, extra_params: undefined }), args.extra_params),
+        ...(enlarged ? [enlarged] : []),
+      ];
       return okUi(
-        { url, summary, query, preview: PREVIEW_NOTE },
+        { url, summary, ...(notes.length ? { notes } : {}), query, preview: PREVIEW_NOTE },
         {
           kind: "imagePreview",
           url,
           summary,
+          ...(notes.length ? { notes } : {}),
           query,
           filePath: args.file_path,
           // The widget rebuilds the query string as the user moves the sliders,
@@ -356,20 +371,24 @@ function summarize(query: Record<string, string>): string {
   return parts.length ? parts.join(", ") : Object.keys(query).length ? "transformed" : "original";
 }
 
-/** An error to return if the file is definitely not on the connected account. */
-async function missingFile(client: SirvClient, filePath: string) {
+/** The image's size, or an error to return if it is definitely not on the connected account. */
+async function lookUp(client: SirvClient, filePath: string) {
   try {
-    await client.request("/files/stat", { query: { filename: filePath } });
-    return undefined;
+    const stat = await client.request<{ meta?: { width?: unknown; height?: unknown } }>(
+      "/files/stat",
+      { query: { filename: filePath } },
+    );
+    return { meta: stat?.meta };
   } catch (error) {
     // Only a clear "not there" blocks the URL. If the check itself cannot run
     // (no network, a client without file-read scope), building still works.
-    if (!(error instanceof SirvApiError) || error.status !== 404) return undefined;
+    if (!(error instanceof SirvApiError) || error.status !== 404) return {};
     const account = await client.getAccountAlias();
-    return {
+    const missing = {
       code: "FILE_NOT_FOUND",
       message: `There is no file ${filePath}${account ? ` on the Sirv account "${account}"` : ""}, so no URL was built.`,
       hint: "Paths are case-sensitive. Check the path with sirv_list_folder or sirv_search_files. If the user has several Sirv accounts, the file may be in a different one from the account this connection uses.",
     };
+    return { missing };
   }
 }

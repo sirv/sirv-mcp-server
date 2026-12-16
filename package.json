@@ -1,6 +1,6 @@
 {
   "name": "@sirv/mcp-server",
-  "version": "0.8.17",
+  "version": "0.8.20",
   "description": "Official Model Context Protocol (MCP) server for Sirv - manage your media library (DAM, image CDN, 360 spin, video, AI Studio) from Claude, Cursor and other MCP clients.",
   "license": "MIT",
   "type": "module",

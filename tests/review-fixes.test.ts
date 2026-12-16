@@ -443,20 +443,6 @@ describe("spin tools", () => {
     expect(seen.rendered).toBe(0);
   });
 
-  it("replaces the existing video when overwrite is set, and says so", async () => {
-    const seen = spinAccount(
-      { width: 1600, height: 1600 },
-      { existing: ["/x/earth_single_600x600.mp4"] },
-    );
-    const { isError, body } = await call("sirv_spin_to_video", {
-      filename: "/x/earth.spin",
-      overwrite: true,
-    });
-    expect(isError).toBe(false);
-    expect(seen.rendered).toBe(1);
-    expect(body.replaced).toEqual(["/x/earth_single_600x600.mp4"]);
-  });
-
   it("saves the video under the name that was asked for", async () => {
     const seen = spinAccount({ width: 1600, height: 1600 });
     const { body } = await call("sirv_spin_to_video", {
@@ -484,24 +470,6 @@ describe("spin tools", () => {
     expect(body.error.message).toContain("/videos/earth.mp4");
     expect(seen.rendered).toBe(0);
     expect(seen.renames).toEqual([]);
-  });
-
-  // Sirv renders into its own fixed name first. An earlier video still sitting
-  // there would be destroyed even though the new one is saved elsewhere.
-  it("protects an earlier video at Sirv's own name when saving under another", async () => {
-    const seen = spinAccount(
-      { width: 1600, height: 1600 },
-      { existing: ["/x/earth_single_600x600.mp4"] },
-    );
-    const { isError, body } = await call("sirv_spin_to_video", {
-      filename: "/x/earth.spin",
-      output_name: "second.mp4",
-    });
-    expect(isError).toBe(true);
-    expect(body.error.code).toBe("OUTPUT_EXISTS");
-    expect(body.error.message).toContain("Sirv writes the video to /x/earth_single_600x600.mp4");
-    expect(body.error.hint).toContain("sirv_move_file");
-    expect(seen.rendered).toBe(0);
   });
 
   it("rejects an output name that carries a folder", async () => {

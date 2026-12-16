@@ -11,7 +11,7 @@ import { registerUsageTools } from "./tools/usage.js";
 import { registerWidgets } from "./ui/index.js";
 
 export const SERVER_NAME = "sirv-mcp-server";
-export const SERVER_VERSION = "0.8.17";
+export const SERVER_VERSION = "0.8.20";
 
 /**
  * Where clients fetch the logo from. Overridable so a self-hosted deployment

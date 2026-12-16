@@ -1,5 +1,7 @@
 import { expect } from "vitest";
 import { isJobFailure, jobProgress } from "../src/errors.js";
+import { WIDGETS } from "../src/ui/index.js";
+import { enlargementNote } from "../src/url.js";
 import { type Api, call, it } from "./sirv-fixture.js";
 
 // Regressions found reviewing the 0.8.16 fix branch, each checked against the
@@ -200,4 +202,68 @@ it("escapes the slash of a wildcard content type", async ({ api, mcp }) => {
   expect(sent.query).toBe(
     'contentType:image\\/* AND -contentType:*\\/svg+xml AND contentType:"video/mp4"',
   );
+});
+
+// width 400 with extra_params w=600 gave a 600px URL and said nothing.
+it("says when extra_params replaced a named argument", async ({ api, mcp }) => {
+  api.reply("GET /v2/account", { cdnURL: "shop.sirv.com" });
+  api.reply(stat, { meta: { width: 1200, height: 674 } });
+  const { body, ui } = await call(mcp, "sirv_build_image_url", {
+    file_path: "/look.jpg",
+    width: 400,
+    quality: 70,
+    extra_params: { w: 600, q: 70, "vignette.value": 40 },
+  });
+  expect(body.url).toContain("w=600");
+  expect(body.summary).toContain("600xauto");
+  expect(body.notes).toEqual(["extra_params w=600 replaced width=400; the URL uses 600."]);
+  expect(ui).toMatchObject({ notes: body.notes });
+
+  const video = await call(mcp, "sirv_build_video_url", {
+    file_path: "/a.mp4",
+    width: 400,
+    extra_params: { w: 600 },
+  });
+  expect(video.body.notes).toEqual(body.notes);
+});
+
+it("says when the size asked for is larger than the original", async ({ api, mcp }) => {
+  api.reply("GET /v2/account", { cdnURL: "shop.sirv.com" });
+  api.reply(stat, { meta: { width: 1200, height: 674 } });
+  api.reply(stat, { meta: { width: 1200, height: 674 } });
+  const big = await call(mcp, "sirv_build_image_url", { file_path: "/look.jpg", width: 3000 });
+  expect(big.body.notes).toHaveLength(1);
+  expect(big.body.notes[0]).toContain("The original is 1200x674");
+  expect(big.body.notes[0]).toContain("enlarges it");
+  const small = await call(mcp, "sirv_build_image_url", { file_path: "/look.jpg", width: 400 });
+  expect(small.body).not.toHaveProperty("notes");
+});
+
+// Each case was measured on a 1200x674 original on the Sirv CDN.
+it("knows which sizes Sirv enlarges", () => {
+  const look = { width: 1200, height: 674 };
+  const note = (query: Record<string, string>) => enlargementNote(query, look);
+  for (const query of [
+    { w: "3000" },
+    { s: "3000" },
+    { thumbnail: "1000" },
+    { w: "3000", h: "700" },
+    { w: "600", h: "1000", "scale.option": "ignore" },
+  ] as Record<string, string>[])
+    expect(note(query), JSON.stringify(query)).toContain("enlarges it");
+  expect(note({ w: "3000", "scale.option": "noup" })).toContain("does not enlarge");
+  for (const query of [
+    {},
+    { w: "1200" },
+    { w: "3000", h: "400" },
+    { w: "3000", profile: "shop" },
+    { w: "3000", cw: "100" },
+    { w: "50%" },
+  ] as Record<string, string>[])
+    expect(note(query), JSON.stringify(query)).toBeUndefined();
+  expect(enlargementNote({ w: "3000" }, undefined)).toBeUndefined();
+});
+
+it("shows the notes in the preview widget", () => {
+  expect(WIDGETS.imagePreview.html).toContain('id="sv-notes"');
 });

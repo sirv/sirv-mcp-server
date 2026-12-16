@@ -4,6 +4,52 @@ All notable changes to `@sirv/mcp-server`. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [semver](https://semver.org/).
 
+## [0.8.20] - 2026-12-16
+
+### Added
+
+- **`sirv_build_image_url` says when the result differs from what was asked**,
+  in `notes` and in the preview widget:
+  - an argument replaced by `extra_params` ("extra_params w=600 replaced
+    width=400; the URL uses 600."). `sirv_build_video_url` says this too.
+  - a size larger than the original. Sirv enlarges by default; only
+    `scale_mode: "noup"` prevents it.
+
+## [0.8.19] - 2026-12-16
+
+### Added
+
+- `sirv_spin_to_video` reports how many frames of the spin the video is made
+  from (`spin_frames`) and how many `rotations` it shows, with a one-line
+  `summary` such as "72 spin frames, 3 rotations, 600x600, 10.8 s".
+
+## [0.8.18] - 2026-12-16
+
+### Fixed
+
+- **`sirv_video_to_spin` replaced an existing spin without a word.** A second
+  run rewrote the first spin and all its frames. It now stops with
+  `OUTPUT_EXISTS`, as the other two conversion tools do.
+- **Keeping both was offered but refused.** When `sirv_spin_to_video` or
+  `sirv_export_spin_360` found Sirv's usual name taken, it suggested
+  `output_name`, and then refused that as well, because Sirv writes to the
+  usual name first. The output is now made in a temporary folder and moved.
+
+### Added
+
+- `OUTPUT_EXISTS` states both ways on as the user's choice, with a free name
+  ready (`shoe-2.mp4`), so the assistant can ask whether to replace or keep both.
+- `destination_folder`, `output_name` and `overwrite` on `sirv_video_to_spin`.
+- `sirv_video_to_spin` returns the number of frames and the spin's URL.
+
+### Changed
+
+- With `overwrite`, the old file or spin stays until the new one is ready and
+  then goes to the Trash; a failed conversion leaves it alone. A replaced spin
+  moves to the Trash as a whole folder. Converting on top of it would have kept
+  old frames that the new run did not rewrite, mixing the two.
+- `sirv_video_to_spin` is annotated as destructive, since it can replace a spin.
+
 ## [0.8.17] - 2026-12-13
 
 Merges [#1](https://github.com/sirv/sirv-mcp-server/pull/1), a regression

@@ -103,10 +103,17 @@ it("converts a trimmed video to a spin and renders all rows to the requested fol
   mcp,
 }) => {
   const options = { start: 0, end: 12, frames: 36 };
+  api.reply("GET /v2/files/stat", {}, 404);
   api.reply("POST /v2/files/video2spin", { filename: spin });
+  api.reply("GET /v2/files/download", { layers: { "1": { "1": "001.jpg", "2": "002.jpg" } } });
+  api.reply("GET /v2/account", domain);
   const video = "/source.mp4";
   const made = await call(mcp, "sirv_video_to_spin", { filename: video, ...options });
-  expect(api.requests[1]?.body).toEqual({ filename: video, options });
+  expect(api.requests.find((r) => r.route.endsWith("/video2spin"))?.body).toEqual({
+    filename: video,
+    options,
+  });
+  expect(made.body.frames).toBe(2);
   const from = "/Spins/Blue Shoe.mp4";
   const to = "/exports/Blue Shoe.mp4";
   api.reply("GET /v2/files/download", {}, 404);
@@ -114,7 +121,6 @@ it("converts a trimmed video to a spin and renders all rows to the requested fol
   api.reply("GET /v2/files/stat", {}, 404);
   api.reply("POST /v2/files/spin2video", { filename: from });
   api.reply("POST /v2/files/rename", {});
-  api.reply("GET /v2/account", domain);
   api.reply("GET /v2/files/stat", { message: "Media indexing" }, 404);
   api.reply("GET /v2/files/stat", {}, 404);
   const render = { width: 720, height: 720, row: "all", loops: 2 };
@@ -270,26 +276,6 @@ it("keeps a ZIP in place if another file appears in the destination during expor
   expect(body.note).toContain("/exports/B0TEST.zip");
 });
 
-it("does not claim a protected destination was replaced when an approved rename fails", async ({
-  api,
-  mcp,
-}) => {
-  const zip = "/Spins/B0TEST.zip";
-  api.reply("GET /v2/files/stat", { size: 1 });
-  api.reply("GET /v2/files/stat", { size: 2 });
-  api.reply("POST /v2/files/spin2amazon360", { filename: zip });
-  api.reply("POST /v2/files/rename", { message: "Access denied" }, 403);
-  api.reply("GET /v2/account", domain);
-  const { body } = await call(mcp, "sirv_export_spin_360", {
-    filename: spin,
-    marketplace: "amazon",
-    identifier: "B0TEST",
-    destination_folder: "/exports",
-    overwrite: true,
-  });
-  expect(body).toMatchObject({ zip, moved: false, replaced: [zip] });
-});
-
 for (const [name, endpoint, args] of [
   ["sirv_video_to_spin", "video2spin", { filename: "/x.mp4" }],
   ["sirv_spin_to_video", "spin2video", { filename: spin }],
@@ -301,7 +287,7 @@ for (const [name, endpoint, args] of [
 ] as const) {
   it(`${name} reports an unconfirmed output when Sirv omits the filename`, async ({ api, mcp }) => {
     if (endpoint === "spin2video") api.reply("GET /v2/files/download", {}, 404);
-    if (endpoint !== "video2spin") api.reply("GET /v2/files/stat", {}, 404);
+    api.reply("GET /v2/files/stat", {}, 404);
     api.reply(`POST /v2/files/${endpoint}`, {});
     const { body } = await call(mcp, name, args, true);
     expect(body.error.code).toBe("OUTPUT_UNCONFIRMED");
@@ -323,92 +309,15 @@ it("keeps quoted text intact and escapes MIME values in negative and grouped sea
   );
 });
 
-// Both endpoints first write beside the spin. A later rename can independently
-// overwrite the destination, so a failed move must report only the first write.
-for (const [kind, tool, route, staged, target] of [
-  [
-    "video",
-    "sirv_spin_to_video",
-    "POST /v2/files/spin2video",
-    "/Spins/Blue Shoe_single_800x600.mp4",
-    "/out/Blue.MP4",
-  ],
-  [
-    "ZIP",
-    "sirv_export_spin_360",
-    "POST /v2/files/spin2amazon360",
-    "/Spins/B0TEST.zip",
-    "/out/Blue.ZIP",
-  ],
+for (const [kind, tool, route] of [
+  ["video", "sirv_spin_to_video", "POST /v2/files/spin2video"],
+  ["ZIP", "sirv_export_spin_360", "POST /v2/files/spin2amazon360"],
 ] as const) {
   const source = {
     filename: spin,
     ...(kind === "ZIP" ? { marketplace: "amazon", identifier: "B0TEST" } : {}),
   };
-  const options = { ...source, destination_folder: "/out///", output_name: target.slice(5) };
   const stat = "GET /v2/files/stat";
-
-  it(`names both existing ${kind} paths and stops before either write`, async ({ api, mcp }) => {
-    if (kind === "video") api.reply("GET /v2/files/download", {}, 404);
-    api.reply(stat, { size: 1 });
-    api.reply(stat, { size: 2 });
-    const { body } = await call(mcp, tool, options, true);
-    expect(body.error.code).toBe("OUTPUT_EXISTS");
-    expect(body.error.message).toContain(staged);
-    expect(body.error.message).toContain(target);
-    expect(body.error.message).toContain(`. Sirv writes the ${kind} `);
-    expect(body.error.hint).toContain("sirv_move_file");
-    expect(api.requests.some((r) => r.route.startsWith("POST /v2/files/"))).toBe(false);
-  });
-
-  it(`checks a single ${kind} output once and suggests a different name when it exists`, async ({
-    api,
-    mcp,
-  }) => {
-    if (kind === "video") api.reply("GET /v2/files/download", {}, 404);
-    api.reply(stat, { size: 1 });
-    const { body } = await call(mcp, tool, source, true);
-    expect(body.error.message).toContain(staged);
-    expect(body.error.hint).toContain("output_name");
-    expect(body.error.hint).not.toContain("sirv_move_file");
-    expect(api.requests.filter((r) => r.route === stat).map((r) => r.query)).toEqual([
-      { filename: staged },
-    ]);
-  });
-
-  for (const moved of [true, false]) {
-    it(`reports only replaced ${kind} paths when the approved move ${moved ? "succeeds" : "fails"}`, async ({
-      api,
-      mcp,
-    }) => {
-      if (kind === "video") api.reply("GET /v2/files/download", {}, 404);
-      api.reply(stat, { size: 1 });
-      api.reply(stat, { size: 2 });
-      api.reply(route, { filename: staged });
-      if (kind === "video") api.reply(stat, { meta: { width: 800 } });
-      api.reply("POST /v2/files/rename", moved ? {} : { message: "Denied" }, moved ? 200 : 403);
-      api.reply("GET /v2/account", domain);
-      const { body } = await call(mcp, tool, { ...options, overwrite: true });
-      const saved = moved ? target : staged;
-      expect(
-        api.requests
-          .filter((r) => r.route === stat)
-          .slice(0, 2)
-          .map((r) => r.query.filename)
-          .sort(),
-      ).toEqual([staged, target].sort());
-      expect(api.requests.find((r) => r.route.endsWith("/rename"))?.query).toEqual({
-        from: staged,
-        to: target,
-      });
-      expect(body[kind === "video" ? "filename" : "zip"]).toBe(saved);
-      expect(body.moved).toBe(moved);
-      expect(body.replaced.sort()).toEqual((moved ? [staged, target] : [staged]).sort());
-      expect(body.note).toContain(moved ? `Saved as ${target}` : "Denied");
-      if (kind === "video")
-        expect(body.note).toMatch(/dimensions.*name\. (Saved as|The file was created)/i);
-    });
-  }
 
   it(`does not move an unconfirmed ${kind} output`, async ({ api, mcp }) => {
     if (kind === "video") api.reply("GET /v2/files/download", {}, 404);
@@ -443,7 +352,7 @@ it("checks the MSC export folder and the renamed ZIP before writing", async ({ a
       .sort(),
   ).toEqual([staged, "/out/catalog.zip"]);
   expect(body.error.code).toBe("OUTPUT_EXISTS");
-  expect(body.error.message).toContain(`replaced. Sirv writes the ZIP to ${staged}`);
+  expect(body.error.message).toContain(`replaced. Sirv builds every MSC export at ${staged}`);
   expect(body.error.message).not.toContain("/out/catalog.zip");
   expect(api.requests.some((r) => r.route.startsWith("POST /v2/files/"))).toBe(false);
 });
