@@ -43,3 +43,15 @@ Cloudinary has been playing this game since June 2025 — Sirv has the chance to
 ---
 
 Want me to draft, as the next step, which exact tools (methods) should ship in the MVP, how to organize the repo, and the listing copy for mcp.so / the Claude registry?
+
+---
+
+## Release rule: every version update is also published to npm
+
+`@sirv/mcp-server` is public on npm (first published at 0.8.20 on 2026-12-18). Whenever the version changes, publish that version to npm as part of the same release. A version bump that is only committed, or only deployed to tools.sirv.com, is not a finished release.
+
+- Bump the version in all four places together: `package.json`, `manifest.json`, `SERVER_VERSION` in `src/server.ts`, and a new `CHANGELOG.md` entry.
+- Then: `npm run typecheck && npm test && npm run build`, `npm publish --dry-run`, `npm publish --access public`, and confirm with `npm view @sirv/mcp-server version`.
+- A published version cannot be replaced, so publish only from a clean, pushed `main` after the checks pass. Never write an npm token to a file in this repo; use `npm login` or an `NPM_TOKEN` environment variable.
+- Steps and caveats: `docs/testing.md`, section "Publish every release to npm".
+- Downstream: the Railway template in `/Users/igor/Projects/Sirv/extensions/railway` pins an exact npm version, so it can only pick up a release after it is on npm.

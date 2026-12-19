@@ -100,6 +100,30 @@ number first. A desktop package, a Git checkout and the deployed HTTP service
 can all be different versions. A failure against an older version can also
 mean that it lacks a feature added to the current suite.
 
+## Publish every release to npm
+
+`@sirv/mcp-server` is public on npm (first published at 0.8.20). Every version
+bump must also be published, otherwise `npx -y @sirv/mcp-server`, the README
+install instructions and the Railway template (which pins an exact npm version)
+fall behind the Git repo and the hosted instance.
+
+A version lives in four places. Bump them together: `package.json`,
+`manifest.json`, `SERVER_VERSION` in `src/server.ts`, and a new `CHANGELOG.md`
+entry.
+
+```sh
+npm run typecheck && npm test && npm run build   # publish ships dist/ as built
+npm publish --dry-run                            # expect 12 files: dist/*, README.md, package.json
+npm publish --access public
+npm view @sirv/mcp-server version                # must print the new version
+```
+
+- Publish from a clean `main` that is pushed, so the npm version matches a commit.
+- A published version cannot be replaced. If something is wrong, bump and publish again.
+- A new version can take a minute or two to show up on the registry. Do not publish twice.
+- Authenticate with `npm login` or an `NPM_TOKEN` environment variable. Never put a token in the repo or in `.npmrc` here.
+- `scripts/deploy.sh` (hosted instance) and `npm publish` are separate steps. A release is done when both are.
+
 ## What the tests exercise
 
 | Scenario | What the tests check |
