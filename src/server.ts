@@ -11,7 +11,7 @@ import { registerUsageTools } from "./tools/usage.js";
 import { registerWidgets } from "./ui/index.js";
 
 export const SERVER_NAME = "sirv-mcp-server";
-export const SERVER_VERSION = "0.8.20";
+export const SERVER_VERSION = "0.8.21";
 
 /**
  * Where clients fetch the logo from. Overridable so a self-hosted deployment
@@ -53,6 +53,30 @@ export interface ServerOptions {
 export const SERVER_INSTRUCTIONS =
   "These tools manage and display media in the user's connected Sirv account (files, folders, images, 360 spins, videos, usage). When the user gives a Sirv address (https://<account>.sirv.com/...), use these tools on it instead of downloading the URL yourself. To show a 360 spin (.spin) call sirv_get_spin_embed_code with the path or the full URL: it displays an interactive viewer. To show or transform an image call sirv_build_image_url. To browse files call sirv_list_folder or sirv_search_files. Sizes come back in bytes: when you state them, use decimal units as Sirv does (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes), with two decimals (3,610,000 bytes is 3.61 MB), never 1024-based units.";
 
+/**
+ * Give every tool its human-readable name in `annotations.title` as well as in
+ * the top-level `title`.
+ *
+ * The MCP spec has both fields. Newer clients read the top-level one, but
+ * directory listings (Claude's submission check among them) read
+ * `annotations.title` and reject a tool without it. Done here once, on
+ * registration, so the two can never disagree and a new tool cannot forget it.
+ */
+function titleInAnnotations(server: McpServer): void {
+  const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
+  server.registerTool = ((name: string, tool: ToolConfig, handler: unknown) =>
+    register(
+      name,
+      { ...tool, annotations: { title: tool.title, ...tool.annotations } },
+      handler,
+    )) as typeof server.registerTool;
+}
+
+interface ToolConfig {
+  title?: string;
+  annotations?: Record<string, unknown>;
+}
+
 /** Build the MCP server and register all Sirv tools against a Sirv client. */
 export function createServer(config: SirvConfig, options: ServerOptions = {}): McpServer {
   const localFiles = options.localFiles ?? true;
@@ -67,6 +91,7 @@ export function createServer(config: SirvConfig, options: ServerOptions = {}): M
     { instructions: SERVER_INSTRUCTIONS },
   );
   const client = new SirvClient(config);
+  titleInAnnotations(server);
 
   registerAccountTools(server, client);
   registerFileTools(server, client, config, { localFiles });

@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { SirvApiError, type SirvClient } from "../client.js";
 import type { SirvConfig } from "../config.js";
-import { READ_ONLY, deliveryPath, filePath } from "../schemas.js";
+import { READ_ONLY, deliveryPath, newFilePath } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import {
   buildImageUrl,
@@ -209,7 +209,9 @@ OUTPUT: { "url": "https://<domain>/path?w=...", "summary": "...", "query": {...}
         // Watermark
         watermark: z
           .object({
-            image: filePath.describe("Path to the watermark/overlay image in the same account."),
+            image: newFilePath().describe(
+              "Path to the watermark/overlay image in the same account.",
+            ),
             position: z
               .enum([
                 "center",

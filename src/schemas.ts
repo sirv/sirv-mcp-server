@@ -1,13 +1,26 @@
 import { z } from "zod";
 
+/**
+ * A new Sirv file path schema. Must be absolute (start with "/").
+ *
+ * Use this, not `filePath`, for a SECOND path in the same tool (the "to" of a
+ * move, a watermark image). The JSON Schema generator writes a schema object
+ * it has already seen as {"$ref": "#/properties/<first use>"}, which leaves the
+ * parameter with no "type" of its own. Hosts that validate tool listings
+ * reject that, and Claude's directory submission flagged it.
+ */
+export function newFilePath() {
+  return z
+    .string()
+    .min(1)
+    .refine((p) => p.startsWith("/"), {
+      message: "Path must be absolute and start with '/' (e.g. /products/shoe-01.jpg).",
+    })
+    .describe("Absolute path to the file on Sirv, starting with '/' (e.g. /products/shoe-01.jpg).");
+}
+
 /** A Sirv file path. Must be absolute (start with "/"). */
-export const filePath = z
-  .string()
-  .min(1)
-  .refine((p) => p.startsWith("/"), {
-    message: "Path must be absolute and start with '/' (e.g. /products/shoe-01.jpg).",
-  })
-  .describe("Absolute path to the file on Sirv, starting with '/' (e.g. /products/shoe-01.jpg).");
+export const filePath = newFilePath();
 
 // Browsers resolve these before contacting the CDN, changing the requested file.
 export const stableUrlPath = {

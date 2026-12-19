@@ -2,7 +2,7 @@
   "dxt_version": "0.1",
   "name": "sirv",
   "display_name": "Sirv",
-  "version": "0.8.20",
+  "version": "0.8.21",
   "icon": "icon.png",
   "description": "Manage your Sirv media library (DAM, image/video CDN, 360 spin) from Claude in plain language.",
   "long_description": "Official Model Context Protocol server for Sirv. Search, upload, organize, tag and transform your Sirv assets, build CDN URLs, and read account usage - all by chatting with Claude. Provide your Sirv API Client ID and Secret (Sirv app -> Settings -> API access).",

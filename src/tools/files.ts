@@ -15,6 +15,7 @@ import {
   confirmationRequired,
   dirPath,
   filePath,
+  newFilePath,
 } from "../schemas.js";
 import { widgetMeta } from "../ui/index.js";
 import { galleryFromReaddir, galleryFromSearch } from "../ui/payloads.js";
@@ -266,7 +267,7 @@ DO NOT USE FOR:
 EXAMPLE PROMPTS: "Move /tmp/report.pdf into /archive/.", "Rename /aw26/jaket.jpg to /aw26/jacket.jpg."`,
       inputSchema: {
         from: filePath.describe("Current path."),
-        to: filePath.describe("New path."),
+        to: newFilePath().describe("New path."),
       },
     },
     async ({ from, to }) => {
@@ -292,7 +293,7 @@ DO NOT USE FOR: moving/renaming (use sirv_move_file).
 EXAMPLE PROMPTS: "Copy /products/shoe-01.jpg to /products/shoe-01-backup.jpg."`,
       inputSchema: {
         from: filePath.describe("Source file path."),
-        to: filePath.describe("Destination file path."),
+        to: newFilePath().describe("Destination file path."),
       },
     },
     async ({ from, to }) => {

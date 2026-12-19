@@ -4,6 +4,26 @@ All notable changes to `@sirv/mcp-server`. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 [semver](https://semver.org/).
 
+## [0.8.21] - 2026-12-19
+
+Two fixes asked for by Claude's directory submission check.
+
+### Fixed
+
+- **The `to` parameter of `sirv_move_file` and `sirv_copy_file` had no
+  `type`.** It was listed as `{"$ref": "#/properties/from"}`, because both
+  parameters shared one schema object. Each now has its own
+  (`"type": "string"`). The watermark image path of `sirv_build_image_url`
+  had the same fault and is fixed too.
+
+### Added
+
+- **`annotations.title` on every tool**, the human-readable name a directory
+  listing shows. It is set from the tool's `title` when the tool is
+  registered, so the two cannot differ.
+- A test checks the listing rules for the hosted and the local server: a
+  title on every tool, a type on every parameter, no `$ref`.
+
 ## [0.8.20] - 2026-12-16
 
 ### Added
