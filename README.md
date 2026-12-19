@@ -72,10 +72,24 @@ For local development, replace `command`/`args` with
 > Use **either** the extension **or** a manual `mcpServers` entry, not both -
 > two "sirv" servers would register duplicate tools.
 
-### Cursor / Windsurf
+### Cursor - plugin (hosted, recommended)
 
-Same shape - see [`examples/cursor.json`](examples/cursor.json) and
-[`examples/windsurf.json`](examples/windsurf.json).
+This repository is a Cursor plugin: [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json)
+is the manifest and [`mcp.json`](mcp.json) points Cursor at the hosted server,
+`https://tools.sirv.com/sirv-mcp/mcp`. Nothing runs on your machine and there
+is no JSON to edit. The first time a Sirv tool is used, Cursor opens the Sirv
+sign-in page, where you enter the **Client ID** and **Client Secret** of an API
+client from the Sirv app (**Settings -> API access**). They are stored with the
+connection, not in Cursor's config.
+
+To add the hosted server by hand instead, put the contents of
+[`mcp.json`](mcp.json) in `~/.cursor/mcp.json`.
+
+### Cursor / Windsurf - local server
+
+To run the server on your own machine (needed for uploading local files), use
+the same shape as Claude Desktop - see [`examples/cursor.json`](examples/cursor.json)
+and [`examples/windsurf.json`](examples/windsurf.json).
 
 ### Remote HTTP (hosted)
 

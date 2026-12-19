@@ -107,9 +107,9 @@ bump must also be published, otherwise `npx -y @sirv/mcp-server`, the README
 install instructions and the Railway template (which pins an exact npm version)
 fall behind the Git repo and the hosted instance.
 
-A version lives in four places. Bump them together: `package.json`,
-`manifest.json`, `SERVER_VERSION` in `src/server.ts`, and a new `CHANGELOG.md`
-entry.
+A version lives in five places. Bump them together: `package.json`,
+`manifest.json`, `.cursor-plugin/plugin.json`, `SERVER_VERSION` in
+`src/server.ts`, and a new `CHANGELOG.md` entry.
 
 ```sh
 npm run typecheck && npm test && npm run build   # publish ships dist/ as built

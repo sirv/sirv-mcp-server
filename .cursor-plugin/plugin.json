@@ -1,0 +1,13 @@
+{
+  "name": "sirv",
+  "description": "Manage your Sirv media library from Cursor in plain language: search, organize and tag files, build image and video CDN URLs, work with 360 spins, and read account usage.",
+  "version": "0.8.21",
+  "author": {
+    "name": "Sirv"
+  },
+  "homepage": "https://sirv.com/help/articles/sirv-mcp-server/",
+  "repository": "https://github.com/sirv/sirv-mcp-server",
+  "license": "MIT",
+  "keywords": ["sirv", "cdn", "dam", "images", "media", "360-spin", "mcp"],
+  "logo": "assets/sirv-mark-180.png"
+}
